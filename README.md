@@ -25,7 +25,9 @@ com Kanban, dashboard e vínculo somente leitura com tickets do Businessmap.
 - **Relatórios**: resumo semanal por tema em texto pronto para copiar para
   e-mail/Teams e download em Markdown.
 - **Importação do Microsoft To Do** por CSV, JSON ou texto, com prévia.
-- **Backup JSON** exportável/importável, sem a chave de API.
+- **Persistência em SQLite em arquivo no disco** (`personal-ops-planner.sqlite`),
+  escolhido por você e gravado automaticamente a cada alteração.
+- **Backup JSON** e **exportação/importação .sqlite**, sem a chave de API.
 
 Fora do MVP: integração direta com Outlook/Teams, uso multiusuário, escrita no
 Businessmap, backend e sincronização entre dispositivos.
@@ -51,12 +53,39 @@ npm run build:single
 # que pode ser copiado e aberto no navegador sem servidor.
 ```
 
-Os dados ficam no **IndexedDB do navegador** onde o arquivo é aberto e sobrevivem
-a reload. Trocar de navegador/computador exige exportar e importar o backup.
+O HTML único inclui o motor SQLite (WASM) embutido e funciona offline.
+
+## Persistência: SQLite em arquivo no disco
+
+Os dados vivem **somente** num arquivo `personal-ops-planner.sqlite` no seu
+disco, num schema relacional versionado (temas, subtemas, pessoas, tarefas,
+checklist, histórico, links, tickets e vínculos). Não há cópia principal no
+navegador: o IndexedDB guarda apenas a referência do arquivo (para reabrir),
+a chave do Businessmap e, durante a migração, o estado legado.
+
+1. Ao abrir, crie um arquivo novo ou abra um existente (Chrome ou Edge, que
+   suportam a File System Access API). Guarde-o numa pasta com backup, por
+   exemplo Documentos ou OneDrive.
+2. Cada alteração é gravada no arquivo de forma serializada e transacional;
+   a barra lateral mostra **Salvando… / Salvo às HH:MM:SS / Erro**.
+3. Ao reabrir, se o navegador pedir, clique em **Reconectar** e autorize o
+   acesso — é uma exigência de segurança do navegador.
+4. Se você usava a versão anterior (IndexedDB), a tela inicial oferece migrar
+   esses dados para o arquivo; o legado só é apagado após a gravação confirmada.
+5. Sem Chrome/Edge, a aplicação abre em **modo manual**: dá para abrir um
+   .sqlite e baixar o arquivo atualizado, mas sem salvamento automático —
+   alterações não baixadas se perdem ao fechar a aba.
+6. Use uma aba por vez sobre o mesmo arquivo; a aplicação bloqueia a segunda
+   aba quando o navegador suporta Web Locks.
+
+O arquivo é um SQLite comum e pode ser inspecionado com qualquer ferramenta
+SQLite. A chave do Businessmap nunca entra nele.
 
 ## Backup e importação
 
-- **Dados e configurações → Exportar backup**: baixa um JSON com temas, pessoas,
+- **Dados e configurações → Baixar .sqlite**: baixa uma cópia do banco atual.
+  **Importar .sqlite** substitui os dados e grava no arquivo conectado.
+- **Exportar backup**: baixa um JSON com temas, pessoas,
   tarefas, retratos de tickets e configurações. A chave do Businessmap **nunca**
   entra no backup.
 - **Importar backup**: substitui os dados locais (com migração de schema).
@@ -91,7 +120,9 @@ domínio, pois o cliente está isolado em `src/infra/businessmap.ts`.
 - React + TypeScript + Vite, sem backend.
 - `src/domain/` — tipos e regras puras (alertas, filtros, relatórios, cobertura,
   divergências, recorrência, backup/migração, importação) com testes Vitest.
-- `src/infra/` — IndexedDB (`db.ts`) e cliente Businessmap somente leitura.
+- `src/infra/` — SQLite relacional (`sqliteStore.ts`), arquivo no disco e fila
+  de salvamento (`fileStore.ts`), referências locais (`db.ts`) e cliente
+  Businessmap somente leitura.
 - `src/ui`/`src/App.tsx` — interface em pt-BR, responsiva e operável por teclado
   nos fluxos principais (inclusive mover cards sem arrastar).
 

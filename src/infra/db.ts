@@ -1,10 +1,12 @@
-import { AppState, emptyState } from '../domain/types';
+import { AppState } from '../domain/types';
 import { migrateState } from '../domain/logic';
 
 /**
- * Persistência local em IndexedDB (sem dependências).
- * - Registro "state": dados da aplicação (vai para o backup).
- * - Registro "businessmap-key": chave de API, separada e NUNCA exportada.
+ * IndexedDB guarda SOMENTE:
+ * - "file-handle": FileSystemFileHandle do .sqlite escolhido (para reabrir);
+ * - "businessmap-key": chave de API, separada e NUNCA exportada;
+ * - "state": estado legado da versão anterior, apenas para migração única.
+ * Os dados da aplicação vivem no arquivo SQLite no disco.
  */
 const DB_NAME = 'personal-ops-planner';
 const STORE = 'kv';
@@ -44,15 +46,25 @@ async function kvDelete(key: string): Promise<void> {
   });
 }
 
-export async function loadState(): Promise<AppState> {
+/** Estado da versão anterior (IndexedDB), só para migração. Null se não houver dados. */
+export async function loadLegacyState(): Promise<AppState | null> {
   try {
     const raw = await kvGet<unknown>('state');
-    return raw ? migrateState(raw) : emptyState();
+    if (!raw) return null;
+    const state = migrateState(raw);
+    const hasData = state.themes.length + state.people.length
+      + state.tasks.length + state.tickets.length > 0;
+    return hasData ? state : null;
   } catch {
-    return emptyState();
+    return null;
   }
 }
-export const saveState = (s: AppState) => kvSet('state', s);
+export const clearLegacyState = () => kvDelete('state');
+
+export const loadFileHandle = () => kvGet<FileSystemFileHandle>('file-handle');
+export const saveFileHandle = (handle: FileSystemFileHandle) => kvSet('file-handle', handle);
+export const clearFileHandle = () => kvDelete('file-handle');
+
 export const loadApiKey = () => kvGet<string>('businessmap-key');
 export const saveApiKey = (key: string) =>
   key ? kvSet('businessmap-key', key) : kvDelete('businessmap-key');

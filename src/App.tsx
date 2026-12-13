@@ -9,7 +9,14 @@ import {
   parseTodoImport, personById, personStats, subthemesOf, taskAlerts, themeById,
   themePath, themeScopeIds, unaccompaniedTickets, weeklyReport, ImportedTask,
 } from './domain/logic';
-import { loadApiKey, loadState, saveApiKey, saveState } from './infra/db';
+import {
+  clearFileHandle, clearLegacyState, loadApiKey, loadFileHandle,
+  loadLegacyState, saveApiKey, saveFileHandle,
+} from './infra/db';
+import {
+  FILE_NAME, PlannerFile, PlannerFileHandle, describeFileError, fileAccessSupported,
+  isAbortError, pickExistingFile, pickNewFile, queryFilePermission, requestFilePermission,
+} from './infra/fileStore';
 import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap';
 
 type View = 'dashboard' | 'kanban' | 'hoje' | 'semana' | 'lista' | 'calendario'
@@ -50,16 +57,34 @@ async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
 function download(name: string, text: string, type = 'application/json') {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+  downloadBytes(name, new TextEncoder().encode(text), type);
+}
+function downloadBytes(name: string, bytes: Uint8Array, type = 'application/vnd.sqlite3') {
+  const url = URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer], { type }));
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
   URL.revokeObjectURL(url);
 }
+const fmtTime = (d: Date) => d.toLocaleTimeString('pt-BR', { hour12: false });
+
+type FilePhase = 'checking' | 'needs-file' | 'needs-permission' | 'opening' | 'ready' | 'locked' | 'error';
+type SaveStatus =
+  | { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved'; at: Date }
+  | { kind: 'error'; message: string } | { kind: 'manual' };
 const fmtDate = (d: string) => (d ? d.split('-').reverse().join('/') : '—');
 
 export default function App() {
   const [state, setState] = useState<AppState>(emptyState);
-  const [loaded, setLoaded] = useState(false);
+  const [phase, setPhase] = useState<FilePhase>('checking');
+  const [fileError, setFileError] = useState('');
+  const [legacy, setLegacy] = useState<AppState | null>(null);
+  const [migrateLegacy, setMigrateLegacy] = useState(true);
+  const [pendingHandle, setPendingHandle] = useState<PlannerFileHandle | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>({ kind: 'idle' });
+  const plannerRef = useRef<PlannerFile | null>(null);
+  const suppressSaveRef = useRef(true);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [view, setView] = useState<View>('dashboard');
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [quick, setQuick] = useState('');
@@ -69,12 +94,175 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const saveTimer = useRef<number | undefined>(undefined);
 
-  useEffect(() => { void loadState().then((s) => { setState(s); setLoaded(true); }); }, []);
+  const persist = (next: AppState) => {
+    const planner = plannerRef.current;
+    if (!planner) return;
+    if (planner.manual) { setSaveStatus({ kind: 'manual' }); return; }
+    setSaveStatus({ kind: 'saving' });
+    planner.save(next)
+      .then(() => setSaveStatus({ kind: 'saved', at: new Date() }))
+      .catch((err: unknown) => setSaveStatus({
+        kind: 'error',
+        message: err instanceof Error ? err.message : describeFileError(err),
+      }));
+  };
+
+  const startSession = async (
+    handle: PlannerFileHandle | null,
+    initialState?: AppState,
+    bytes?: Uint8Array,
+  ) => {
+    setPhase('opening');
+    setFileError('');
+    const planner = new PlannerFile(handle, (at) => setSaveStatus({ kind: 'saved', at }));
+    try {
+      const opened = bytes
+        ? await planner.openFromBytes(bytes)
+        : await planner.open(initialState);
+      plannerRef.current = planner;
+      suppressSaveRef.current = true;
+      setState(opened.state);
+      setPhase('ready');
+      setSaveStatus(handle ? { kind: 'saved', at: new Date() } : { kind: 'manual' });
+      if (handle) {
+        await saveFileHandle(handle as unknown as FileSystemFileHandle).catch(() => undefined);
+      }
+      if (initialState && legacy && handle) {
+        // Migração confirmada no arquivo: só agora o legado do navegador é removido.
+        // No modo manual o legado é mantido até o usuário baixar o .sqlite.
+        await clearLegacyState().catch(() => undefined);
+        setLegacy(null);
+      }
+    } catch (err) {
+      setPhase('error');
+      setFileError(err instanceof Error ? err.message : describeFileError(err));
+    }
+  };
+
+  const openWithHandle = async (handle: PlannerFileHandle) => {
+    // Se há legado e o usuário quer migrar, confirma antes de sobrescrever arquivo com dados.
+    if (legacy && migrateLegacy) {
+      try {
+        const probe = new PlannerFile(handle);
+        const opened = await probe.open();
+        if (opened.hadData && !window.confirm(
+          `O arquivo ${handle.name} já tem dados do planner. Sobrescrever com os dados migrados do navegador?`,
+        )) {
+          await startSession(handle);
+          return;
+        }
+      } catch (err) {
+        setPhase('error');
+        setFileError(err instanceof Error ? err.message : describeFileError(err));
+        return;
+      }
+      await startSession(handle, legacy);
+      return;
+    }
+    await startSession(handle);
+  };
+
+  const chooseFile = async (create: boolean) => {
+    try {
+      const handle = create ? await pickNewFile() : await pickExistingFile();
+      const permission = await requestFilePermission(handle);
+      if (permission !== 'granted') {
+        setPendingHandle(handle);
+        setPhase('needs-permission');
+        return;
+      }
+      await openWithHandle(handle);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      setPhase('error');
+      setFileError(err instanceof Error ? err.message : describeFileError(err));
+    }
+  };
+
+  const reconnect = async () => {
+    if (!pendingHandle) { setPhase('needs-file'); return; }
+    try {
+      const permission = await requestFilePermission(pendingHandle);
+      if (permission !== 'granted') {
+        setFileError('Permissão negada. Autorize o acesso ao arquivo para continuar.');
+        return;
+      }
+      await openWithHandle(pendingHandle);
+    } catch (err) {
+      setPhase('error');
+      setFileError(err instanceof Error ? err.message : describeFileError(err));
+    }
+  };
+
+  const forgetFile = async () => {
+    await clearFileHandle().catch(() => undefined);
+    setPendingHandle(null);
+    setFileError('');
+    setPhase('needs-file');
+  };
+
   useEffect(() => {
-    if (!loaded) return;
+    let cancelled = false;
+    void (async () => {
+      // Uma aba por vez sobre o mesmo arquivo (quando Web Locks está disponível).
+      if (navigator.locks) {
+        const acquired = await new Promise<boolean>((resolve) => {
+          void navigator.locks.request(
+            'personal-ops-planner-file', { ifAvailable: true },
+            async (lock) => {
+              resolve(lock != null);
+              if (lock) await new Promise<never>(() => undefined); // segura até fechar a aba
+            },
+          ).catch(() => resolve(true));
+        });
+        if (!acquired && !cancelled) { setPhase('locked'); return; }
+      }
+      const [legacyState, handle] = await Promise.all([
+        loadLegacyState(),
+        loadFileHandle().catch(() => null),
+      ]);
+      if (cancelled) return;
+      setLegacy(legacyState);
+      if (!handle) { setPhase('needs-file'); return; }
+      const plannerHandle = handle as unknown as PlannerFileHandle;
+      setPendingHandle(plannerHandle);
+      const permission = await queryFilePermission(plannerHandle);
+      if (cancelled) return;
+      if (permission === 'granted') {
+        // Reabertura automática só quando já há arquivo válido; migração pede gesto.
+        if (legacyState) { setPhase('needs-permission'); return; }
+        await startSession(plannerHandle);
+      } else {
+        setPhase('needs-permission');
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    if (suppressSaveRef.current) { suppressSaveRef.current = false; return; }
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => { void saveState(state); }, 250);
-  }, [state, loaded]);
+    saveTimer.current = window.setTimeout(() => persist(state), 600);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, phase]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (phase !== 'ready' || suppressSaveRef.current) return;
+      window.clearTimeout(saveTimer.current);
+      persist(stateRef.current);
+    };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', flush);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
 
   const filtered = useMemo(() => filterTasks(state, filters), [state, filters]);
   const open = state.tasks.filter(isOpen);
@@ -121,7 +309,32 @@ export default function App() {
     setQuick(''); say('Capturado na Triagem (sem tema).');
   };
 
-  if (!loaded) return <main style={{ padding: 32 }}>Carregando seus dados locais…</main>;
+  if (phase !== 'ready') {
+    return (
+      <FileGate
+        phase={phase}
+        error={fileError}
+        legacy={legacy}
+        migrateLegacy={migrateLegacy}
+        setMigrateLegacy={setMigrateLegacy}
+        pendingName={pendingHandle?.name}
+        supported={fileAccessSupported()}
+        chooseFile={chooseFile}
+        reconnect={reconnect}
+        forgetFile={forgetFile}
+        manualNew={() => void startSession(null, legacy && migrateLegacy ? legacy : undefined)}
+        manualOpen={(bytes) => void startSession(null, undefined, bytes)}
+      />
+    );
+  }
+
+  const planner = plannerRef.current;
+  const saveLabel = planner?.manual
+    ? 'Modo manual: baixe o .sqlite para persistir'
+    : saveStatus.kind === 'saving' ? 'Salvando no arquivo…'
+      : saveStatus.kind === 'saved' ? `Salvo às ${fmtTime(saveStatus.at)}`
+        : saveStatus.kind === 'error' ? `Erro ao salvar: ${saveStatus.message}`
+          : 'Arquivo conectado';
 
   return (
     <div className="layout">
@@ -134,7 +347,11 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <p className="hint">Dados salvos neste navegador (IndexedDB). Faça backup em Dados e configurações.</p>
+        <p className="hint">
+          {planner?.manual
+            ? '⚠️ Sem arquivo no disco: baixe o .sqlite em Dados e configurações para não perder alterações.'
+            : <>Arquivo: <b>{planner?.fileName}</b><br />{saveLabel}</>}
+        </p>
       </aside>
       <main>
         <div className="topbar">
@@ -170,7 +387,28 @@ export default function App() {
           <Businessmap state={state} setState={setState} say={say} editTask={setEditingTask} />
         )}
         {view === 'relatorios' && <Reports state={state} say={say} />}
-        {view === 'dados' && <DataView state={state} setState={setState} say={say} />}
+        {view === 'dados' && (
+          <DataView
+            state={state} setState={setState} say={say}
+            fileName={planner?.fileName ?? FILE_NAME}
+            manual={planner?.manual ?? true}
+            saveLabel={saveLabel}
+            exportSqlite={() => {
+              if (!planner) return;
+              downloadBytes(planner.fileName, planner.exportBytes(state));
+              say('Arquivo .sqlite baixado.');
+            }}
+            importSqlite={async (bytes) => {
+              if (!planner) return;
+              const opened = await planner.openFromBytes(bytes);
+              suppressSaveRef.current = true;
+              setState(opened.state);
+              await planner.replaceAndSave(opened.state);
+              setSaveStatus(planner.manual ? { kind: 'manual' } : { kind: 'saved', at: new Date() });
+              say('Arquivo .sqlite importado e gravado.');
+            }}
+          />
+        )}
       </main>
       {editingTask && (
         <TaskForm state={state} initial={editingTask} close={() => setEditingTask(null)}
@@ -184,6 +422,89 @@ export default function App() {
         <PersonForm initial={editingPerson} close={() => setEditingPerson(null)} save={upsertPerson} />
       )}
     </div>
+  );
+}
+
+function FileGate(props: {
+  phase: FilePhase; error: string; legacy: AppState | null;
+  migrateLegacy: boolean; setMigrateLegacy: (v: boolean) => void;
+  pendingName?: string; supported: boolean;
+  chooseFile: (create: boolean) => Promise<void>;
+  reconnect: () => Promise<void>; forgetFile: () => Promise<void>;
+  manualNew: () => void; manualOpen: (bytes: Uint8Array) => void;
+}) {
+  const legacyCount = props.legacy
+    ? props.legacy.tasks.length + props.legacy.themes.length + props.legacy.people.length
+    : 0;
+  return (
+    <main className="gate">
+      <section className="card gate-card">
+        <div className="brand" style={{ color: 'var(--navy2)' }}>
+          Personal Ops Planner<small style={{ color: 'var(--muted)' }}>SQLite em arquivo no disco</small>
+        </div>
+        {props.phase === 'checking' && <p>Abrindo seu arquivo de dados…</p>}
+        {props.phase === 'opening' && <p>Abrindo o arquivo e carregando o banco SQLite…</p>}
+        {props.phase === 'locked' && (
+          <>
+            <p><b>O planner já está aberto em outra aba.</b></p>
+            <p className="muted">Para não gravar o mesmo arquivo de dois lugares ao mesmo tempo,
+              feche a outra aba e recarregue esta página.</p>
+            <div className="actions"><button className="btn" onClick={() => window.location.reload()}>Recarregar</button></div>
+          </>
+        )}
+        {(props.phase === 'needs-file' || props.phase === 'needs-permission' || props.phase === 'error') && (
+          <>
+            <p>Seus dados vivem num arquivo <b>{FILE_NAME}</b> no seu disco — não no navegador.
+              {props.phase === 'needs-permission' && props.pendingName
+                ? <> Reconecte <b>{props.pendingName}</b> para continuar de onde parou.</>
+                : ' Crie um arquivo novo ou abra um existente para começar.'}</p>
+            {props.error && <div className="banner danger" role="alert">{props.error}</div>}
+            {props.legacy && (
+              <label className="checkrow" style={{ margin: '12px 0' }}>
+                <input type="checkbox" checked={props.migrateLegacy}
+                  onChange={(e) => props.setMigrateLegacy(e.target.checked)} />
+                Migrar os dados atuais salvos no navegador ({legacyCount} registro(s)) para o arquivo SQLite.
+                O legado só é apagado depois da gravação confirmada.
+              </label>
+            )}
+            {props.supported ? (
+              <div className="actions">
+                {props.phase === 'needs-permission' && props.pendingName && (
+                  <button className="btn warn" onClick={() => void props.reconnect()}>
+                    Reconectar {props.pendingName}</button>
+                )}
+                <button className="btn" onClick={() => void props.chooseFile(true)}>Criar novo arquivo…</button>
+                <button className="btn secondary" onClick={() => void props.chooseFile(false)}>Abrir arquivo existente…</button>
+                {props.pendingName && (
+                  <button className="btn danger" onClick={() => void props.forgetFile()}>Esquecer arquivo salvo</button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="banner danger" role="alert">
+                  Este navegador não suporta salvamento automático em arquivo no disco.
+                  Use <b>Chrome ou Edge</b> para persistência automática. Aqui, você pode abrir um
+                  .sqlite e baixar o arquivo manualmente a cada alteração importante —
+                  sem baixar, as alterações se perdem ao fechar a aba.
+                </div>
+                <div className="actions">
+                  <label className="btn secondary" style={{ cursor: 'pointer' }}>Abrir .sqlite…
+                    <input type="file" accept=".sqlite,.db,application/vnd.sqlite3" hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void file.arrayBuffer().then((buf) => props.manualOpen(new Uint8Array(buf)));
+                      }} />
+                  </label>
+                  <button className="btn" onClick={props.manualNew}>Começar novo (manual)</button>
+                </div>
+              </>
+            )}
+            <p className="muted">Dica: guarde o arquivo numa pasta sincronizada ou com backup
+              (por exemplo, Documentos ou OneDrive). A chave do Businessmap nunca entra no arquivo.</p>
+          </>
+        )}
+      </section>
+    </main>
   );
 }
 
@@ -739,8 +1060,10 @@ function Reports({ state, say }: { state: AppState; say: (m: string) => void }) 
   );
 }
 
-function DataView({ state, setState, say }: {
+function DataView({ state, setState, say, fileName, manual, saveLabel, exportSqlite, importSqlite }: {
   state: AppState; setState: (fn: (s: AppState) => AppState) => void; say: (m: string) => void;
+  fileName: string; manual: boolean; saveLabel: string;
+  exportSqlite: () => void; importSqlite: (bytes: Uint8Array) => Promise<void>;
 }) {
   const [importText, setImportText] = useState('');
   const [preview, setPreview] = useState<ImportedTask[]>([]);
@@ -786,6 +1109,30 @@ function DataView({ state, setState, say }: {
               onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, staleDays: Math.max(1, Number(e.target.value) || 1) } }))} />
           </label>
         </div>
+      </section>
+
+      <section className="card"><h2>Arquivo SQLite no disco</h2>
+        <p className="muted">
+          {manual
+            ? '⚠️ Modo manual: nenhum arquivo conectado. Baixe o .sqlite para persistir suas alterações; salvamento automático exige Chrome ou Edge.'
+            : <>Fonte principal dos dados: <b>{fileName}</b>. {saveLabel}.</>}
+        </p>
+        <div className="actions">
+          <button className="btn" onClick={exportSqlite}>Baixar .sqlite</button>
+          <label className="btn secondary" style={{ cursor: 'pointer' }}>Importar .sqlite…
+            <input type="file" accept=".sqlite,.db,application/vnd.sqlite3" hidden onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              if (!window.confirm('Importar substitui os dados atuais e grava no arquivo conectado. Continuar?')) return;
+              void file.arrayBuffer()
+                .then((buf) => importSqlite(new Uint8Array(buf)))
+                .then(() => setError(''))
+                .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Arquivo .sqlite inválido.'));
+            }} />
+          </label>
+        </div>
+        <p className="muted">O arquivo é um banco SQLite relacional comum: pode ser inspecionado
+          com qualquer ferramenta SQLite. A chave do Businessmap nunca entra nele.</p>
       </section>
 
       <section className="card"><h2>Backup (JSON, sem chave de API)</h2>

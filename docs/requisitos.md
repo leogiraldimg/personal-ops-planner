@@ -3,7 +3,9 @@
 ## Stack adotada
 
 - React + TypeScript + Vite.
-- IndexedDB para persistência local, com exportação/importação em JSON.
+- SQLite (WASM) em arquivo no disco escolhido pelo usuário como única fonte
+  principal dos dados, com schema relacional versionado.
+- Exportação/importação em JSON e em .sqlite.
 - Build estático e opção de HTML único autocontido para uso offline.
 - Cliente Businessmap isolado em camada própria, somente leitura.
 - Vitest para testes de domínio e Playwright para fluxos principais.
@@ -67,6 +69,9 @@
 - Relatório em texto pronto para copiar para e-mail ou Teams, sem integração direta.
 - Exportação/importação de backup.
 - Aplicação local-first, utilizável offline após o carregamento inicial.
+- Arquivo .sqlite no disco via File System Access API (Chrome/Edge), com
+  indicador de salvamento, reconexão com permissão e migração única do
+  estado legado em IndexedDB. Sem a API, modo manual baixar/abrir .sqlite.
 
 ## Fora do MVP
 

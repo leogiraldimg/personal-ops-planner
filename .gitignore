@@ -20,3 +20,8 @@ playwright-report/
 .DS_Store
 
 *.tsbuildinfo
+
+# Banco de dados do usuário (nunca versionar)
+*.sqlite
+*.sqlite-journal
+*.db

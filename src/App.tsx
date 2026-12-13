@@ -1,0 +1,1135 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppState, Health, PRIORITY_LABELS, Person, Priority, STATUSES, Status, TYPE_LABELS,
+  Task, TaskType, Theme, Ticket, emptyState, nowIso, statusLabel, todayStr, uid,
+} from './domain/types';
+import {
+  Filters, allAlerts, applyStatusChange, backlogCoverage, divergences, emptyFilters,
+  exportBackup, filterTasks, importBackup, isOpen, isStaleSync, oneOnOneAgenda,
+  parseTodoImport, personById, personStats, subthemesOf, taskAlerts, themeById,
+  themePath, themeScopeIds, unaccompaniedTickets, weeklyReport, ImportedTask,
+} from './domain/logic';
+import { loadApiKey, loadState, saveApiKey, saveState } from './infra/db';
+import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap';
+
+type View = 'dashboard' | 'kanban' | 'hoje' | 'semana' | 'lista' | 'calendario'
+  | 'pessoas' | 'temas' | 'aguardando' | 'businessmap' | 'relatorios' | 'dados';
+const VIEWS: { id: View; label: string }[] = [
+  { id: 'dashboard', label: 'Dashboard' }, { id: 'kanban', label: 'Kanban' },
+  { id: 'hoje', label: 'Hoje' }, { id: 'semana', label: 'Semana' },
+  { id: 'lista', label: 'Lista' }, { id: 'calendario', label: 'Calendário' },
+  { id: 'aguardando', label: 'Aguardando terceiros' }, { id: 'pessoas', label: 'Pessoas' },
+  { id: 'temas', label: 'Temas e subtemas' }, { id: 'businessmap', label: 'Businessmap' },
+  { id: 'relatorios', label: 'Relatórios' }, { id: 'dados', label: 'Dados e configurações' },
+];
+
+const newTask = (patch: Partial<Task> = {}): Task => {
+  const at = nowIso();
+  return {
+    id: uid(), title: '', description: '', nextStep: '', type: 'propria', status: 'triagem',
+    priority: 'media', ownerId: null, stakeholderIds: [], themeId: null, dueDate: '',
+    checkInDate: '', blockedReason: '', checklist: [], notes: '', links: [],
+    recurrence: 'nenhuma', recurrenceInterval: 1, ticketIds: [],
+    history: [{ at, text: 'Tarefa criada.' }], createdAt: at, updatedAt: at, completedAt: null,
+    ...patch,
+  };
+};
+const newTheme = (parentId: string | null, order: number): Theme => {
+  const at = nowIso();
+  return {
+    id: uid(), name: '', parentId, description: '', color: '#2563eb', ownerId: null,
+    stakeholderIds: [], health: 'verde', milestones: '', risks: '', decisions: '',
+    archived: false, order, createdAt: at, updatedAt: at,
+  };
+};
+const newPerson = (): Person => {
+  const at = nowIso();
+  return { id: uid(), name: '', email: '', role: '', notes: '', archived: false, createdAt: at, updatedAt: at };
+};
+async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+function download(name: string, text: string, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}
+const fmtDate = (d: string) => (d ? d.split('-').reverse().join('/') : '—');
+
+export default function App() {
+  const [state, setState] = useState<AppState>(emptyState);
+  const [loaded, setLoaded] = useState(false);
+  const [view, setView] = useState<View>('dashboard');
+  const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const [quick, setQuick] = useState('');
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [editingTheme, setEditingTheme] = useState<Theme | null>(null);
+  const [editingPerson, setEditingPerson] = useState<Person | null>(null);
+  const [notice, setNotice] = useState('');
+  const saveTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => { void loadState().then((s) => { setState(s); setLoaded(true); }); }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => { void saveState(state); }, 250);
+  }, [state, loaded]);
+
+  const filtered = useMemo(() => filterTasks(state, filters), [state, filters]);
+  const open = state.tasks.filter(isOpen);
+  const alerts = useMemo(() => allAlerts(state), [state]);
+  const say = (msg: string) => { setNotice(msg); window.setTimeout(() => setNotice(''), 4500); };
+
+  const upsertTask = (task: Task) => {
+    setState((s) => {
+      const exists = s.tasks.some((t) => t.id === task.id);
+      const withTask = exists
+        ? { ...s, tasks: s.tasks.map((t) => (t.id === task.id ? { ...task, status: t.status } : t)) }
+        : { ...s, tasks: [...s.tasks, { ...task, status: 'triagem' as Status }] };
+      return applyStatusChange(withTask, task.id, task.status);
+    });
+    setEditingTask(null); say('Tarefa salva.');
+  };
+  const moveTask = (id: string, status: Status) => setState((s) => applyStatusChange(s, id, status));
+  const deleteTask = (id: string) => {
+    setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
+    setEditingTask(null); say('Tarefa excluída.');
+  };
+  const upsertTheme = (theme: Theme) => {
+    setState((s) => ({
+      ...s,
+      themes: s.themes.some((t) => t.id === theme.id)
+        ? s.themes.map((t) => (t.id === theme.id ? theme : t))
+        : [...s.themes, theme],
+    }));
+    setEditingTheme(null); say('Tema salvo.');
+  };
+  const upsertPerson = (person: Person) => {
+    setState((s) => ({
+      ...s,
+      people: s.people.some((p) => p.id === person.id)
+        ? s.people.map((p) => (p.id === person.id ? person : p))
+        : [...s.people, person],
+    }));
+    setEditingPerson(null); say('Pessoa salva.');
+  };
+  const quickCapture = () => {
+    const title = quick.trim();
+    if (!title) return;
+    setState((s) => ({ ...s, tasks: [...s.tasks, newTask({ title })] }));
+    setQuick(''); say('Capturado na Triagem (sem tema).');
+  };
+
+  if (!loaded) return <main style={{ padding: 32 }}>Carregando seus dados locais…</main>;
+
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="brand">Personal Ops Planner<small>Local-first · sem backend</small></div>
+        <nav className="nav" aria-label="Visões">
+          {VIEWS.map((v) => (
+            <button key={v.id} className={view === v.id ? 'active' : ''} onClick={() => setView(v.id)}>
+              {v.label}
+            </button>
+          ))}
+        </nav>
+        <p className="hint">Dados salvos neste navegador (IndexedDB). Faça backup em Dados e configurações.</p>
+      </aside>
+      <main>
+        <div className="topbar">
+          <h1>{VIEWS.find((v) => v.id === view)?.label}</h1>
+          <form className="quick" onSubmit={(e) => { e.preventDefault(); quickCapture(); }}>
+            <input aria-label="Captura rápida" placeholder="Captura rápida: digite e pressione Enter"
+              value={quick} onChange={(e) => setQuick(e.target.value)} />
+            <button className="btn warn" type="submit">Capturar</button>
+          </form>
+          <button className="btn" onClick={() => setEditingTask(newTask())}>Nova tarefa</button>
+        </div>
+        {notice && <div className="banner info" role="status">{notice}</div>}
+        {['kanban', 'hoje', 'semana', 'lista', 'calendario', 'aguardando'].includes(view) && (
+          <FilterBar state={state} filters={filters} setFilters={setFilters} count={filtered.length} />
+        )}
+        {view === 'dashboard' && <Dashboard state={state} alerts={alerts.length} go={setView} openTask={setEditingTask} />}
+        {view === 'kanban' && <Kanban state={state} tasks={filtered} move={moveTask} openTask={setEditingTask} />}
+        {view === 'hoje' && <Today state={state} tasks={filtered} openTask={setEditingTask} />}
+        {view === 'semana' && <Week state={state} tasks={filtered} openTask={setEditingTask} />}
+        {view === 'lista' && <TaskTable state={state} tasks={filtered} openTask={setEditingTask} />}
+        {view === 'calendario' && <Calendar state={state} tasks={filtered} openTask={setEditingTask} />}
+        {view === 'aguardando' && (
+          <TaskTable state={state} openTask={setEditingTask}
+            tasks={filtered.filter((t) => isOpen(t) && (t.status === 'aguardando' || (t.checkInDate && t.checkInDate < todayStr())))} />
+        )}
+        {view === 'pessoas' && (
+          <People state={state} edit={setEditingPerson} openTask={setEditingTask} say={say} />
+        )}
+        {view === 'temas' && (
+          <Themes state={state} edit={setEditingTheme} setState={setState} go={setView} setFilters={setFilters} />
+        )}
+        {view === 'businessmap' && (
+          <Businessmap state={state} setState={setState} say={say} editTask={setEditingTask} />
+        )}
+        {view === 'relatorios' && <Reports state={state} say={say} />}
+        {view === 'dados' && <DataView state={state} setState={setState} say={say} />}
+      </main>
+      {editingTask && (
+        <TaskForm state={state} initial={editingTask} close={() => setEditingTask(null)}
+          save={upsertTask} remove={deleteTask} />
+      )}
+      {editingTheme && (
+        <ThemeForm state={state} initial={editingTheme} close={() => setEditingTheme(null)}
+          save={upsertTheme} setState={setState} say={say} />
+      )}
+      {editingPerson && (
+        <PersonForm initial={editingPerson} close={() => setEditingPerson(null)} save={upsertPerson} />
+      )}
+    </div>
+  );
+}
+
+function FilterBar({ state, filters, setFilters, count }: {
+  state: AppState; filters: Filters; setFilters: (f: Filters) => void; count: number;
+}) {
+  const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch });
+  const roots = state.themes.filter((t) => !t.parentId && !t.archived);
+  return (
+    <div className="filters" role="search">
+      <input aria-label="Buscar" placeholder={`Buscar (${count} tarefas)`} value={filters.query}
+        onChange={(e) => set({ query: e.target.value })} />
+      <select aria-label="Tema" value={filters.themeId} onChange={(e) => set({ themeId: e.target.value })}>
+        <option value="">Todos os temas</option><option value="sem-tema">Sem tema</option>
+        {roots.map((t) => (
+          <optgroup key={t.id} label={t.name}>
+            <option value={t.id}>{t.name} (com subtemas)</option>
+            {subthemesOf(state, t.id).filter((x) => !x.archived).map((sub) => (
+              <option key={sub.id} value={sub.id}>› {sub.name}</option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      <select aria-label="Pessoa" value={filters.personId} onChange={(e) => set({ personId: e.target.value })}>
+        <option value="">Todas as pessoas</option>
+        {state.people.filter((p) => !p.archived).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      <select aria-label="Status" value={filters.status} onChange={(e) => set({ status: e.target.value })}>
+        <option value="">Todos os status</option>
+        {STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+      </select>
+      <select aria-label="Tipo" value={filters.type} onChange={(e) => set({ type: e.target.value })}>
+        <option value="">Todos os tipos</option>
+        {Object.entries(TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <select aria-label="Prioridade" value={filters.priority} onChange={(e) => set({ priority: e.target.value })}>
+        <option value="">Todas as prioridades</option>
+        {Object.entries(PRIORITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <select aria-label="Ticket Businessmap" value={filters.ticket} onChange={(e) => set({ ticket: e.target.value })}>
+        <option value="">Com/sem ticket</option><option value="com">Com ticket</option><option value="sem">Sem ticket</option>
+      </select>
+    </div>
+  );
+}
+
+function TaskCard({ state, task, openTask, move }: {
+  state: AppState; task: Task; openTask: (t: Task) => void; move?: (id: string, s: Status) => void;
+}) {
+  const alerts = taskAlerts(task, state.settings.staleDays);
+  const theme = themeById(state, task.themeId);
+  return (
+    <article className="task" draggable={!!move}
+      style={{ borderLeftColor: theme?.color ?? '#9db6d4' }}
+      onDragStart={(e) => e.dataTransfer.setData('text/plain', task.id)}>
+      <div className="title">
+        <button onClick={() => openTask(task)} style={{ background: 'none', border: 0, padding: 0, fontWeight: 700, textAlign: 'left' }}>
+          {task.title}
+        </button>
+      </div>
+      <div className="muted">{themePath(state, task.themeId)}
+        {task.ownerId ? ` · ${personById(state, task.ownerId)?.name ?? ''}` : ''}
+        {task.dueDate ? ` · prazo ${fmtDate(task.dueDate)}` : ''}</div>
+      {task.nextStep && <div className="muted">Próximo: {task.nextStep}</div>}
+      <div className="badges">
+        <span className="badge">{TYPE_LABELS[task.type]}</span>
+        <span className={`badge ${task.priority === 'critica' || task.priority === 'alta' ? 'warn' : ''}`}>{PRIORITY_LABELS[task.priority]}</span>
+        {task.ticketIds.map((id) => <span key={id} className="badge ok">BM #{id}</span>)}
+        {task.recurrence !== 'nenhuma' && <span className="badge">↻ {task.recurrence}</span>}
+        {alerts.map((a) => <span key={a.kind} className="badge danger">{a.label}</span>)}
+      </div>
+      {move && (
+        <select aria-label={`Mover ${task.title} para`} value={task.status}
+          onChange={(e) => move(task.id, e.target.value as Status)}>
+          {STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+        </select>
+      )}
+    </article>
+  );
+}
+
+function Dashboard({ state, alerts, go, openTask }: {
+  state: AppState; alerts: number; go: (v: View) => void; openTask: (t: Task) => void;
+}) {
+  const today = todayStr();
+  const open = state.tasks.filter(isOpen);
+  const cov = backlogCoverage(state);
+  const kpis = [
+    { label: 'Tarefas abertas', value: open.length },
+    { label: 'Atrasadas', value: open.filter((t) => t.dueDate && t.dueDate < today).length, alert: true },
+    { label: 'Bloqueadas', value: open.filter((t) => t.status === 'bloqueado').length, alert: true },
+    { label: 'Decisões pendentes', value: open.filter((t) => t.type === 'decisao' || t.status === 'revisao').length },
+    { label: 'Follow-ups vencidos', value: open.filter((t) => t.checkInDate && t.checkInDate < today).length, alert: true },
+    { label: 'Alertas ativos', value: alerts, alert: alerts > 0 },
+    { label: 'Sem tema', value: open.filter((t) => !t.themeId).length },
+    { label: 'Cobertura Businessmap', value: `${cov.percent}%` },
+  ];
+  const alertTasks = open.filter((t) => taskAlerts(t, state.settings.staleDays).length > 0);
+  return (
+    <>
+      {state.themes.length === 0 && (
+        <div className="empty" style={{ marginBottom: 14 }}>
+          <b>Comece criando seus temas</b>
+          Nenhum tema foi pré-cadastrado, como você pediu. Crie temas e subtemas do seu jeito —
+          ou capture tarefas sem tema e classifique depois.
+          <div className="actions" style={{ justifyContent: 'center' }}>
+            <button className="btn" onClick={() => go('temas')}>Criar primeiro tema</button>
+          </div>
+        </div>
+      )}
+      <div className="grid" style={{ marginBottom: 14 }}>
+        {kpis.map((k) => (
+          <div key={k.label} className={`kpi ${k.alert && Number(k.value) > 0 ? 'alert' : ''}`}>
+            <b>{k.value}</b><span>{k.label}</span>
+          </div>
+        ))}
+      </div>
+      <section className="card"><h2>Saúde dos temas</h2>
+        {state.themes.filter((t) => !t.parentId && !t.archived).length === 0
+          ? <p className="muted">Sem temas ativos.</p>
+          : state.themes.filter((t) => !t.parentId && !t.archived).map((theme) => {
+            const scope = themeScopeIds(state, theme.id);
+            const tasks = open.filter((t) => t.themeId && scope.includes(t.themeId));
+            return (
+              <p key={theme.id}><span className="dot" style={{ background: theme.color }} />
+                <b>{theme.name}</b> — <span className={`health-${theme.health}`}>● {theme.health}</span>
+                {' '}· {tasks.length} abertas · {tasks.filter((t) => t.dueDate && t.dueDate < today).length} atrasadas
+                {' '}· {tasks.filter((t) => t.status === 'bloqueado').length} bloqueadas</p>
+            );
+          })}
+      </section>
+      <section className="card"><h2>Precisa de atenção</h2>
+        {alertTasks.length === 0 ? <p className="muted">Nenhum alerta ativo. 🎉</p>
+          : alertTasks.slice(0, 20).map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} />)}
+      </section>
+    </>
+  );
+}
+
+function Kanban({ state, tasks, move, openTask }: {
+  state: AppState; tasks: Task[]; move: (id: string, s: Status) => void; openTask: (t: Task) => void;
+}) {
+  const [over, setOver] = useState<Status | null>(null);
+  const inProgress = tasks.filter((t) => t.status === 'em-andamento').length;
+  return (
+    <>
+      {inProgress > state.settings.wipLimit && (
+        <div className="banner danger">⚠ WIP excedido: {inProgress} tarefas em andamento (limite {state.settings.wipLimit}).</div>
+      )}
+      <div className="kanban">
+        {STATUSES.map((col) => {
+          const colTasks = tasks.filter((t) => t.status === col.id);
+          const exceeded = col.id === 'em-andamento' && colTasks.length > state.settings.wipLimit;
+          return (
+            <section key={col.id} className={`column ${over === col.id ? 'over' : ''}`}
+              aria-label={col.label}
+              onDragOver={(e) => { e.preventDefault(); setOver(col.id); }}
+              onDragLeave={() => setOver(null)}
+              onDrop={(e) => { e.preventDefault(); setOver(null); move(e.dataTransfer.getData('text/plain'), col.id); }}>
+              <h3>{col.label}<span className={`wip ${exceeded ? 'exceeded' : ''}`}>
+                {colTasks.length}{col.id === 'em-andamento' ? `/${state.settings.wipLimit}` : ''}</span></h3>
+              {colTasks.map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} move={move} />)}
+              {colTasks.length === 0 && <p className="muted">Vazio</p>}
+            </section>
+          );
+        })}
+      </div>
+      <p className="muted">Arraste os cards ou use o seletor de status em cada card (teclado).</p>
+    </>
+  );
+}
+
+function Today({ state, tasks, openTask }: { state: AppState; tasks: Task[]; openTask: (t: Task) => void }) {
+  const today = todayStr();
+  const due = tasks.filter((t) => isOpen(t) && t.dueDate && t.dueDate <= today);
+  const checkins = tasks.filter((t) => isOpen(t) && t.checkInDate && t.checkInDate <= today);
+  const doing = tasks.filter((t) => t.status === 'em-andamento');
+  const Section = ({ title, list }: { title: string; list: Task[] }) => (
+    <section className="card"><h2>{title} ({list.length})</h2>
+      {list.length ? list.map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} />)
+        : <p className="muted">Nada aqui.</p>}</section>
+  );
+  return <><Section title="Prazos de hoje e vencidos" list={due} />
+    <Section title="Check-ins/cobranças de hoje e vencidos" list={checkins} />
+    <Section title="Em andamento" list={doing} /></>;
+}
+
+function Week({ state, tasks, openTask }: { state: AppState; tasks: Task[]; openTask: (t: Task) => void }) {
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() + i);
+    return todayStr(d);
+  });
+  return <>{days.map((day) => {
+    const list = tasks.filter((t) => isOpen(t) && (t.dueDate === day || t.checkInDate === day));
+    return (
+      <section key={day} className="card"><h2>{fmtDate(day)}{day === todayStr() ? ' (hoje)' : ''} — {list.length}</h2>
+        {list.length ? list.map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} />)
+          : <p className="muted">Sem prazos ou check-ins.</p>}</section>
+    );
+  })}</>;
+}
+
+function TaskTable({ state, tasks, openTask }: { state: AppState; tasks: Task[]; openTask: (t: Task) => void }) {
+  if (!tasks.length) return <div className="empty"><b>Nenhuma tarefa</b>Ajuste os filtros ou capture uma tarefa.</div>;
+  return (
+    <div className="card" style={{ overflowX: 'auto' }}>
+      <table><thead><tr>
+        <th>Tarefa</th><th>Status</th><th>Tema</th><th>Responsável</th><th>Prazo</th><th>Check-in</th><th>Tickets</th>
+      </tr></thead><tbody>
+        {tasks.map((t) => (
+          <tr key={t.id} className="clickable" onClick={() => openTask(t)} tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter') openTask(t); }}>
+            <td><b>{t.title}</b>{t.nextStep && <div className="muted">Próximo: {t.nextStep}</div>}</td>
+            <td>{statusLabel(t.status)}</td><td>{themePath(state, t.themeId)}</td>
+            <td>{personById(state, t.ownerId)?.name ?? '—'}</td>
+            <td>{fmtDate(t.dueDate)}</td><td>{fmtDate(t.checkInDate)}</td>
+            <td>{t.ticketIds.map((id) => `#${id}`).join(', ') || '—'}</td>
+          </tr>
+        ))}
+      </tbody></table>
+    </div>
+  );
+}
+
+function Calendar({ state, tasks, openTask }: { state: AppState; tasks: Task[]; openTask: (t: Task) => void }) {
+  const [offset, setOffset] = useState(0);
+  const base = new Date(); base.setDate(1); base.setMonth(base.getMonth() + offset);
+  const year = base.getFullYear(), month = base.getMonth();
+  const firstDow = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const cells: (string | null)[] = [
+    ...Array.from({ length: firstDow }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, i) => todayStr(new Date(year, month, i + 1))),
+  ];
+  return (
+    <section className="card">
+      <div className="row"><h2 style={{ margin: 0 }}>
+        {base.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</h2>
+        <span className="spacer" />
+        <button className="btn secondary small" onClick={() => setOffset(offset - 1)}>← Mês anterior</button>
+        <button className="btn secondary small" onClick={() => setOffset(0)}>Hoje</button>
+        <button className="btn secondary small" onClick={() => setOffset(offset + 1)}>Próximo mês →</button>
+      </div>
+      <div className="calendar" style={{ marginTop: 14 }}>
+        {cells.map((day, i) => (
+          <div key={i} className={`cal-day ${day === todayStr() ? 'today' : ''}`}>
+            {day && <><span className="d">{Number(day.slice(8))}</span>
+              {tasks.filter((t) => t.dueDate === day).map((t) => (
+                <button key={t.id} onClick={() => openTask(t)} title={t.title}>
+                  {t.status === 'concluido' ? '✓ ' : ''}{t.title}</button>
+              ))}</>}
+          </div>
+        ))}
+      </div>
+      <p className="muted">Mostra tarefas pela data de prazo. {state.tasks.filter((t) => !t.dueDate).length} tarefas sem prazo não aparecem aqui.</p>
+    </section>
+  );
+}
+
+function People({ state, edit, openTask, say }: {
+  state: AppState; edit: (p: Person) => void; openTask: (t: Task) => void; say: (m: string) => void;
+}) {
+  const [agendaFor, setAgendaFor] = useState<string>('');
+  const [showArchived, setShowArchived] = useState(false);
+  const people = state.people.filter((p) => showArchived || !p.archived);
+  return (
+    <>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <button className="btn" onClick={() => edit(newPerson())}>Nova pessoa</button>
+        <label className="checkrow"><input type="checkbox" checked={showArchived}
+          onChange={(e) => setShowArchived(e.target.checked)} /> Mostrar arquivadas</label>
+      </div>
+      {people.length === 0 && <div className="empty"><b>Nenhuma pessoa cadastrada</b>
+        Cadastre pessoas do time e stakeholders para acompanhar carga e pautas de 1:1.</div>}
+      <div className="grid">
+        {people.map((p) => {
+          const st = personStats(state, p.id);
+          return (
+            <section key={p.id} className="card">
+              <h2>{p.name}{p.archived ? ' (arquivada)' : ''}</h2>
+              <p className="muted">{p.role}{p.email ? ` · ${p.email}` : ''}</p>
+              <p>{st.open} abertas · {st.overdue} atrasadas · {st.blocked} bloqueadas · {st.stale} sem atualização</p>
+              <div className="actions">
+                <button className="btn secondary small" onClick={() => edit(p)}>Editar</button>
+                <button className="btn secondary small" onClick={() => setAgendaFor(agendaFor === p.id ? '' : p.id)}>Pauta de 1:1</button>
+              </div>
+              {agendaFor === p.id && (
+                <>
+                  <pre className="report">{oneOnOneAgenda(state, p.id)}</pre>
+                  <button className="btn small" onClick={() => void copyText(oneOnOneAgenda(state, p.id)).then((ok) => say(ok ? 'Pauta copiada.' : 'Não foi possível copiar.'))}>
+                    Copiar pauta</button>
+                  {st.tasks.filter(isOpen).map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} />)}
+                </>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Themes({ state, edit, setState, go, setFilters }: {
+  state: AppState; edit: (t: Theme) => void;
+  setState: (fn: (s: AppState) => AppState) => void;
+  go: (v: View) => void; setFilters: (f: Filters) => void;
+}) {
+  const [showArchived, setShowArchived] = useState(false);
+  const roots = state.themes.filter((t) => !t.parentId && (showArchived || !t.archived))
+    .sort((a, b) => a.order - b.order);
+  const reorder = (theme: Theme, dir: -1 | 1) => setState((s) => {
+    const siblings = s.themes.filter((t) => t.parentId === theme.parentId).sort((a, b) => a.order - b.order);
+    const idx = siblings.findIndex((t) => t.id === theme.id);
+    const other = siblings[idx + dir];
+    if (!other) return s;
+    return {
+      ...s, themes: s.themes.map((t) =>
+        t.id === theme.id ? { ...t, order: other.order } : t.id === other.id ? { ...t, order: theme.order } : t),
+    };
+  });
+  const toggleArchive = (theme: Theme) => setState((s) => ({
+    ...s, themes: s.themes.map((t) => (t.id === theme.id ? { ...t, archived: !t.archived, updatedAt: nowIso() } : t)),
+  }));
+  const Row = ({ theme, depth }: { theme: Theme; depth: number }) => {
+    const scope = themeScopeIds(state, theme.id);
+    const count = state.tasks.filter((t) => isOpen(t) && t.themeId && scope.includes(t.themeId)).length;
+    return (
+      <li>
+        <div className="row">
+          <span className="dot" style={{ background: theme.color }} />
+          <b>{theme.name}</b>
+          <span className={`health-${theme.health}`}>● {theme.health}</span>
+          {theme.archived && <span className="badge warn">arquivado</span>}
+          <span className="muted">{count} tarefas abertas{depth === 0 ? ' (com subtemas)' : ''}</span>
+          <span className="spacer" />
+          <button className="btn secondary small" aria-label={`Mover ${theme.name} para cima`} onClick={() => reorder(theme, -1)}>↑</button>
+          <button className="btn secondary small" aria-label={`Mover ${theme.name} para baixo`} onClick={() => reorder(theme, 1)}>↓</button>
+          <button className="btn secondary small" onClick={() => { setFilters({ ...emptyFilters, themeId: theme.id }); go('kanban'); }}>Ver tarefas</button>
+          {depth === 0 && <button className="btn secondary small"
+            onClick={() => edit(newTheme(theme.id, subthemesOf(state, theme.id).length))}>Novo subtema</button>}
+          <button className="btn secondary small" onClick={() => edit(theme)}>Editar</button>
+          <button className="btn secondary small" onClick={() => toggleArchive(theme)}>
+            {theme.archived ? 'Reativar' : 'Arquivar'}</button>
+        </div>
+        {(theme.description || theme.milestones || theme.risks || theme.decisions) && (
+          <p className="muted">
+            {theme.description}{theme.milestones ? ` · Marcos: ${theme.milestones}` : ''}
+            {theme.risks ? ` · Riscos: ${theme.risks}` : ''}{theme.decisions ? ` · Decisões: ${theme.decisions}` : ''}
+          </p>
+        )}
+        {depth === 0 && (
+          <ul>{subthemesOf(state, theme.id).filter((t) => showArchived || !t.archived)
+            .map((sub) => <Row key={sub.id} theme={sub} depth={1} />)}</ul>
+        )}
+      </li>
+    );
+  };
+  return (
+    <>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <button className="btn" onClick={() => edit(newTheme(null, roots.length))}>Novo tema</button>
+        <label className="checkrow"><input type="checkbox" checked={showArchived}
+          onChange={(e) => setShowArchived(e.target.checked)} /> Mostrar arquivados</label>
+        <span className="muted">{state.tasks.filter((t) => isOpen(t) && !t.themeId).length} tarefas abertas sem tema</span>
+      </div>
+      {roots.length === 0
+        ? <div className="empty"><b>Nenhum tema cadastrado</b>
+            A estrutura começa vazia, sem carga inicial. Crie o primeiro tema quando fizer sentido.</div>
+        : <ul className="tree">{roots.map((t) => <Row key={t.id} theme={t} depth={0} />)}</ul>}
+    </>
+  );
+}
+
+function Businessmap({ state, setState, say, editTask }: {
+  state: AppState; setState: (fn: (s: AppState) => AppState) => void;
+  say: (m: string) => void; editTask: (t: Task) => void;
+}) {
+  const [apiKey, setApiKey] = useState('');
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Ticket[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [manualRef, setManualRef] = useState('');
+  const [linkTaskId, setLinkTaskId] = useState('');
+  const subdomain = state.settings.businessmapSubdomain;
+  const cov = backlogCoverage(state);
+  const divs = divergences(state);
+  const unaccompanied = unaccompaniedTickets(state);
+
+  useEffect(() => { void loadApiKey().then((k) => setApiKey(k ?? '')); }, []);
+  const mergeTickets = (tickets: Ticket[]) => setState((s) => {
+    const map = new Map(s.tickets.map((t) => [t.id, t]));
+    for (const t of tickets) map.set(t.id, t);
+    return { ...s, tickets: [...map.values()] };
+  });
+  const cfg = () => ({ subdomain, apiKey });
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true); setError('');
+    try { await fn(); } catch (e) {
+      setError(e instanceof Error ? e.message : 'Falha ao consultar o Businessmap. Verifique rede, CORS e permissões.');
+    } finally { setBusy(false); }
+  };
+  const linkToTask = (ticket: Ticket, taskId: string) => {
+    mergeTickets([ticket]);
+    if (taskId) setState((s) => ({
+      ...s, tasks: s.tasks.map((t) => t.id === taskId && !t.ticketIds.includes(ticket.id)
+        ? { ...t, ticketIds: [...t.ticketIds, ticket.id], updatedAt: nowIso() } : t),
+    }));
+    say(taskId ? `Ticket #${ticket.id} vinculado.` : `Ticket #${ticket.id} salvo para acompanhamento.`);
+  };
+  const TicketRow = ({ ticket }: { ticket: Ticket }) => (
+    <div className="task" style={{ cursor: 'default' }}>
+      <div className="title">#{ticket.id} — {ticket.title || '(sem título)'}</div>
+      <div className="muted">Board: {ticket.board || '—'} · Coluna/status oficial: {ticket.column || '—'}
+        {' '}· Responsável: {ticket.owner || '—'} · Prazo: {ticket.dueDate ? fmtDate(ticket.dueDate) : '—'}</div>
+      <div className="badges">
+        {ticket.manual && <span className="badge warn">vínculo manual</span>}
+        <span className={`badge ${isStaleSync(ticket, state.settings.staleDays) ? 'danger' : 'ok'}`}>
+          {ticket.lastSyncedAt ? `sincronizado em ${new Date(ticket.lastSyncedAt).toLocaleString('pt-BR')}` : 'nunca sincronizado'}
+        </span>
+        {ticket.url && <a className="badge" href={ticket.url} target="_blank" rel="noreferrer">Abrir no Businessmap</a>}
+      </div>
+      <div className="row" style={{ marginTop: 8 }}>
+        <select aria-label={`Vincular ticket ${ticket.id} à tarefa`} value={linkTaskId}
+          onChange={(e) => setLinkTaskId(e.target.value)} style={{ maxWidth: 320 }}>
+          <option value="">Selecionar tarefa para vincular…</option>
+          {state.tasks.filter(isOpen).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+        </select>
+        <button className="btn secondary small" disabled={!linkTaskId} onClick={() => linkToTask(ticket, linkTaskId)}>Vincular</button>
+        <button className="btn secondary small" onClick={() => {
+          mergeTickets([ticket]);
+          editTask(newTask({
+            title: ticket.title || `Ticket #${ticket.id}`, type: 'monitoramento',
+            ticketIds: [ticket.id], dueDate: ticket.dueDate,
+            notes: `Criada a partir do ticket Businessmap #${ticket.id}.`,
+            links: ticket.url ? [{ label: `Businessmap #${ticket.id}`, url: ticket.url }] : [],
+          }));
+        }}>Criar tarefa local</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <div className="banner info">Integração <b>somente leitura</b>: esta aplicação só faz consultas (GET).
+        Ela nunca cria, move, comenta ou altera tickets no Businessmap.</div>
+      {error && <div className="banner danger" role="alert">{error}</div>}
+      <section className="card"><h2>Configuração local</h2>
+        <div className="form">
+          <label>Subdomínio Businessmap
+            <input placeholder="ex.: minha-empresa" value={subdomain}
+              onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, businessmapSubdomain: e.target.value } }))} />
+          </label>
+          <label>Chave de API (mascarada, só neste navegador)
+            <input type="password" autoComplete="off" placeholder="••••••••" value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)} />
+          </label>
+        </div>
+        <div className="actions">
+          <button className="btn" onClick={() => void saveApiKey(apiKey).then(() => say('Chave salva localmente (fora do backup).'))}>Salvar chave localmente</button>
+          <button className="btn danger" onClick={() => { setApiKey(''); void saveApiKey(''); say('Chave removida.'); }}>Remover chave</button>
+        </div>
+        <p className="muted">A chave nunca entra no backup, no build ou no repositório. Se o navegador corporativo bloquear
+          a chamada direta (CORS/política), use o vínculo manual abaixo e avalie um transporte aprovado (ex.: Power Automate).</p>
+      </section>
+
+      <section className="card"><h2>Buscar tickets</h2>
+        <form className="row" onSubmit={(e) => {
+          e.preventDefault();
+          void run(async () => {
+            const found = await searchTickets(cfg(), query);
+            setResults(found); mergeTickets(found);
+            say(`${found.length} ticket(s) encontrados e salvos como retrato local.`);
+          });
+        }}>
+          <input style={{ maxWidth: 420 }} placeholder="Título ou ID do ticket" value={query}
+            onChange={(e) => setQuery(e.target.value)} aria-label="Buscar ticket" />
+          <button className="btn" disabled={busy || !subdomain || !apiKey} type="submit">
+            {busy ? 'Buscando…' : 'Buscar (somente leitura)'}</button>
+          <button className="btn secondary" type="button" disabled={busy || !subdomain || !apiKey || state.tickets.length === 0}
+            onClick={() => void run(async () => {
+              const updated: Ticket[] = [];
+              for (const t of state.tickets.filter((x) => !x.manual)) updated.push(await fetchTicket(cfg(), t.id));
+              mergeTickets(updated); say(`${updated.length} ticket(s) sincronizados.`);
+            })}>Sincronizar retratos salvos</button>
+        </form>
+        {results.map((t) => <TicketRow key={t.id} ticket={t} />)}
+      </section>
+
+      <section className="card"><h2>Vínculo manual por ID ou URL</h2>
+        <form className="row" onSubmit={(e) => {
+          e.preventDefault();
+          const { id, url } = parseTicketRef(manualRef);
+          if (!id) return;
+          linkToTask({
+            id, title: '', board: '', column: '', owner: '', dueDate: '',
+            url: url || (subdomain ? `https://${subdomain}.kanbanize.com/` : ''),
+            lastSyncedAt: null, manual: true,
+          }, linkTaskId);
+          setManualRef('');
+        }}>
+          <input style={{ maxWidth: 420 }} placeholder="ID ou URL do ticket" value={manualRef}
+            onChange={(e) => setManualRef(e.target.value)} aria-label="ID ou URL do ticket" />
+          <select aria-label="Tarefa do vínculo manual" value={linkTaskId} onChange={(e) => setLinkTaskId(e.target.value)} style={{ maxWidth: 320 }}>
+            <option value="">Sem vincular a tarefa por enquanto</option>
+            {state.tasks.filter(isOpen).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
+          </select>
+          <button className="btn secondary" type="submit">Vincular manualmente</button>
+        </form>
+      </section>
+
+      <section className="card"><h2>Cobertura do backlog por tema</h2>
+        <p>Tarefas abertas com ticket: <b>{cov.withTicket}/{cov.openTotal} ({cov.percent}%)</b>
+          {' '}· Sem tema com ticket: {cov.noThemeWithTicket}/{cov.noThemeTotal}
+          {' '}· Tickets sem acompanhamento: {cov.unaccompanied}</p>
+        {cov.byTheme.map(({ theme, total, withTicket }) => (
+          <p key={theme.id}><span className="dot" style={{ background: theme.color }} />
+            {theme.name}: {withTicket}/{total} com ticket</p>
+        ))}
+      </section>
+
+      <section className="card"><h2>Divergências</h2>
+        {divs.length === 0 ? <p className="muted">Nenhuma divergência detectada.</p>
+          : divs.map((d, i) => (
+            <p key={i}>⚠ <b>{state.tasks.find((t) => t.id === d.taskId)?.title}</b> × ticket #{d.ticketId}: {d.label}</p>
+          ))}
+      </section>
+
+      <section className="card"><h2>Tickets sem acompanhamento local ({unaccompanied.length})</h2>
+        {unaccompanied.length === 0 ? <p className="muted">Todos os tickets salvos têm acompanhamento.</p>
+          : unaccompanied.map((t) => <TicketRow key={t.id} ticket={t} />)}
+      </section>
+
+      <section className="card"><h2>Todos os retratos salvos ({state.tickets.length})</h2>
+        {state.tickets.length === 0 ? <p className="muted">Nenhum ticket buscado ou vinculado ainda.</p>
+          : state.tickets.map((t) => <TicketRow key={t.id} ticket={t} />)}
+      </section>
+    </>
+  );
+}
+
+function Reports({ state, say }: { state: AppState; say: (m: string) => void }) {
+  const report = useMemo(() => weeklyReport(state), [state]);
+  return (
+    <section className="card"><h2>Resumo semanal por tema</h2>
+      <p className="muted">Texto pronto para copiar para e-mail ou Teams (sem integração direta).</p>
+      <pre className="report">{report}</pre>
+      <div className="actions">
+        <button className="btn" onClick={() => void copyText(report).then((ok) => say(ok ? 'Relatório copiado.' : 'Não foi possível copiar.'))}>Copiar relatório</button>
+        <button className="btn secondary" onClick={() => download(`resumo-semanal-${todayStr()}.md`, report, 'text/markdown')}>Baixar .md</button>
+      </div>
+    </section>
+  );
+}
+
+function DataView({ state, setState, say }: {
+  state: AppState; setState: (fn: (s: AppState) => AppState) => void; say: (m: string) => void;
+}) {
+  const [importText, setImportText] = useState('');
+  const [preview, setPreview] = useState<ImportedTask[]>([]);
+  const [createThemes, setCreateThemes] = useState(true);
+  const [error, setError] = useState('');
+  const readFile = (file: File, cb: (text: string) => void) => { void file.text().then(cb); };
+
+  const doImportTodo = () => {
+    if (!preview.length) return;
+    setState((s) => {
+      let themes = [...s.themes];
+      const themeFor = (listName: string): string | null => {
+        if (!listName || !createThemes) return null;
+        const found = themes.find((t) => !t.parentId && t.name.toLowerCase() === listName.toLowerCase());
+        if (found) return found.id;
+        const created = { ...newTheme(null, themes.filter((t) => !t.parentId).length), name: listName };
+        themes = [...themes, created];
+        return created.id;
+      };
+      const tasks = preview.map((item) => newTask({
+        title: item.title, notes: item.notes, dueDate: item.dueDate,
+        themeId: themeFor(item.listName),
+        status: item.done ? 'concluido' : 'triagem',
+        completedAt: item.done ? nowIso() : null,
+        history: [{ at: nowIso(), text: 'Importada do Microsoft To Do.' }],
+      }));
+      return { ...s, themes, tasks: [...s.tasks, ...tasks] };
+    });
+    setPreview([]); setImportText(''); say('Tarefas importadas para a Triagem.');
+  };
+
+  return (
+    <>
+      {error && <div className="banner danger" role="alert">{error}</div>}
+      <section className="card"><h2>Configurações</h2>
+        <div className="form">
+          <label>Limite de WIP (Em andamento)
+            <input type="number" min={1} value={state.settings.wipLimit}
+              onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, wipLimit: Math.max(1, Number(e.target.value) || 1) } }))} />
+          </label>
+          <label>Dias para considerar tarefa parada / retrato desatualizado
+            <input type="number" min={1} value={state.settings.staleDays}
+              onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, staleDays: Math.max(1, Number(e.target.value) || 1) } }))} />
+          </label>
+        </div>
+      </section>
+
+      <section className="card"><h2>Backup (JSON, sem chave de API)</h2>
+        <div className="actions">
+          <button className="btn" onClick={() => download(`personal-ops-planner-backup-${todayStr()}.json`, exportBackup(state))}>
+            Exportar backup</button>
+          <label className="btn secondary" style={{ cursor: 'pointer' }}>Importar backup
+            <input type="file" accept="application/json,.json" hidden onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              readFile(file, (text) => {
+                try { const restored = importBackup(text); setState(() => restored); setError(''); say('Backup restaurado.'); }
+                catch (err) { setError(err instanceof Error ? err.message : 'Backup inválido.'); }
+              });
+            }} />
+          </label>
+        </div>
+        <p className="muted">Importar substitui os dados locais atuais. A chave do Businessmap nunca é exportada nem restaurada.</p>
+      </section>
+
+      <section className="card"><h2>Importar do Microsoft To Do</h2>
+        <p className="muted">Formatos aceitos: CSV (colunas Title/Título, Due Date/Vencimento, List/Lista, Status, Notes/Notas),
+          JSON (lista de objetos com title/dueDate/list/notes) ou texto (uma tarefa por linha, aceita “- [ ]” e “- [x]”).
+          Confira a prévia antes de importar.</p>
+        <label>Arquivo CSV/JSON/texto
+          <input type="file" accept=".csv,.json,.txt,text/csv,application/json,text/plain"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) readFile(file, (text) => { setImportText(text); setPreview(parseTodoImport(text)); });
+            }} />
+        </label>
+        <label style={{ marginTop: 10 }}>Ou cole o conteúdo
+          <textarea value={importText} onChange={(e) => setImportText(e.target.value)}
+            placeholder={'Title;Due Date;List\nExemplo de tarefa;31/12/2026;Minha lista'} />
+        </label>
+        <div className="actions">
+          <button className="btn secondary" onClick={() => setPreview(parseTodoImport(importText))}>Pré-visualizar</button>
+          <label className="checkrow"><input type="checkbox" checked={createThemes}
+            onChange={(e) => setCreateThemes(e.target.checked)} /> Criar temas a partir das listas</label>
+          <button className="btn" disabled={!preview.length} onClick={doImportTodo}>
+            Importar {preview.length || ''} tarefa(s)</button>
+        </div>
+        {preview.length > 0 && (
+          <table><thead><tr><th>Título</th><th>Prazo</th><th>Lista</th><th>Concluída</th></tr></thead>
+            <tbody>{preview.slice(0, 50).map((item, i) => (
+              <tr key={i}><td>{item.title}</td><td>{fmtDate(item.dueDate)}</td><td>{item.listName || '—'}</td>
+                <td>{item.done ? 'Sim' : 'Não'}</td></tr>
+            ))}</tbody></table>
+        )}
+      </section>
+    </>
+  );
+}
+
+function Modal({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [close]);
+  return (
+    <div className="modal-backdrop" onClick={close}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
+        <h2>{title}</h2>{children}
+      </div>
+    </div>
+  );
+}
+function PeopleChecks({ state, value, onChange, label }: {
+  state: AppState; value: string[]; onChange: (v: string[]) => void; label: string;
+}) {
+  const people = state.people.filter((p) => !p.archived || value.includes(p.id));
+  return (
+    <fieldset style={{ border: '1px solid var(--border)', borderRadius: 9 }}>
+      <legend className="muted">{label}</legend>
+      {people.length === 0 && <span className="muted">Nenhuma pessoa cadastrada.</span>}
+      {people.map((p) => (
+        <label key={p.id} className="checkrow">
+          <input type="checkbox" checked={value.includes(p.id)}
+            onChange={(e) => onChange(e.target.checked ? [...value, p.id] : value.filter((x) => x !== p.id))} />
+          {p.name}</label>
+      ))}
+    </fieldset>
+  );
+}
+
+function TaskForm({ state, initial, close, save, remove }: {
+  state: AppState; initial: Task; close: () => void;
+  save: (t: Task) => void; remove: (id: string) => void;
+}) {
+  const [draft, setDraft] = useState<Task>(initial);
+  const [checkText, setCheckText] = useState('');
+  const [linkLabel, setLinkLabel] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [manualTickets, setManualTickets] = useState('');
+  const set = (patch: Partial<Task>) => setDraft((d) => ({ ...d, ...patch }));
+  const roots = state.themes.filter((t) => !t.parentId && !t.archived);
+  const exists = state.tasks.some((t) => t.id === initial.id);
+  const submit = () => {
+    if (!draft.title.trim()) return;
+    const extra = manualTickets.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+    save({
+      ...draft, title: draft.title.trim(), updatedAt: nowIso(),
+      ticketIds: [...new Set([...draft.ticketIds, ...extra])],
+    });
+  };
+  return (
+    <Modal title={exists ? 'Editar tarefa' : 'Nova tarefa'} close={close}>
+      <form className="form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <label className="full">Título *
+          <input autoFocus required value={draft.title} onChange={(e) => set({ title: e.target.value })} /></label>
+        <label className="full">Descrição
+          <textarea value={draft.description} onChange={(e) => set({ description: e.target.value })} /></label>
+        <label className="full">Próximo passo
+          <input value={draft.nextStep} onChange={(e) => set({ nextStep: e.target.value })} /></label>
+        <label>Status
+          <select value={draft.status} onChange={(e) => set({ status: e.target.value as Status })}>
+            {STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
+        <label>Tipo
+          <select value={draft.type} onChange={(e) => set({ type: e.target.value as TaskType })}>
+            {Object.entries(TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label>Prioridade
+          <select value={draft.priority} onChange={(e) => set({ priority: e.target.value as Priority })}>
+            {Object.entries(PRIORITY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label>Tema/subtema (opcional)
+          <select value={draft.themeId ?? ''} onChange={(e) => set({ themeId: e.target.value || null })}>
+            <option value="">Sem tema</option>
+            {roots.map((t) => (
+              <optgroup key={t.id} label={t.name}>
+                <option value={t.id}>{t.name}</option>
+                {subthemesOf(state, t.id).filter((x) => !x.archived).map((sub) => (
+                  <option key={sub.id} value={sub.id}>› {sub.name}</option>))}
+              </optgroup>
+            ))}
+          </select></label>
+        <label>Responsável
+          <select value={draft.ownerId ?? ''} onChange={(e) => set({ ownerId: e.target.value || null })}>
+            <option value="">Sem responsável</option>
+            {state.people.filter((p) => !p.archived).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+        <PeopleChecks state={state} label="Envolvidos" value={draft.stakeholderIds}
+          onChange={(v) => set({ stakeholderIds: v })} />
+        <label>Prazo<input type="date" value={draft.dueDate} onChange={(e) => set({ dueDate: e.target.value })} /></label>
+        <label>Check-in/cobrança<input type="date" value={draft.checkInDate}
+          onChange={(e) => set({ checkInDate: e.target.value })} /></label>
+        <label>Recorrência
+          <select value={draft.recurrence} onChange={(e) => set({ recurrence: e.target.value as Task['recurrence'] })}>
+            <option value="nenhuma">Nenhuma</option><option value="diaria">Diária</option>
+            <option value="semanal">Semanal</option><option value="mensal">Mensal</option></select></label>
+        <label>Intervalo da recorrência
+          <input type="number" min={1} value={draft.recurrenceInterval}
+            onChange={(e) => set({ recurrenceInterval: Math.max(1, Number(e.target.value) || 1) })} /></label>
+        {draft.status === 'bloqueado' && (
+          <label className="full">Motivo do bloqueio
+            <input value={draft.blockedReason} onChange={(e) => set({ blockedReason: e.target.value })} /></label>
+        )}
+        <div className="full">
+          <b>Checklist</b>
+          {draft.checklist.map((item) => (
+            <div key={item.id} className="row">
+              <label className="checkrow">
+                <input type="checkbox" checked={item.done} onChange={(e) => set({
+                  checklist: draft.checklist.map((c) => c.id === item.id ? { ...c, done: e.target.checked } : c),
+                })} />
+                <span style={{ textDecoration: item.done ? 'line-through' : 'none' }}>{item.text}</span></label>
+              <button type="button" className="btn danger small"
+                onClick={() => set({ checklist: draft.checklist.filter((c) => c.id !== item.id) })}>Remover</button>
+            </div>
+          ))}
+          <div className="row" style={{ marginTop: 6 }}>
+            <input placeholder="Novo item do checklist" value={checkText} onChange={(e) => setCheckText(e.target.value)} />
+            <button type="button" className="btn secondary small" onClick={() => {
+              if (checkText.trim()) { set({ checklist: [...draft.checklist, { id: uid(), text: checkText.trim(), done: false }] }); setCheckText(''); }
+            }}>Adicionar</button>
+          </div>
+        </div>
+        <label className="full">Notas<textarea value={draft.notes} onChange={(e) => set({ notes: e.target.value })} /></label>
+        <div className="full"><b>Links</b>
+          {draft.links.map((link, i) => (
+            <div key={i} className="row">
+              <a href={link.url} target="_blank" rel="noreferrer">{link.label || link.url}</a>
+              <button type="button" className="btn danger small"
+                onClick={() => set({ links: draft.links.filter((_, j) => j !== i) })}>Remover</button>
+            </div>
+          ))}
+          <div className="row" style={{ marginTop: 6 }}>
+            <input placeholder="Rótulo" value={linkLabel} onChange={(e) => setLinkLabel(e.target.value)} />
+            <input placeholder="https://…" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} />
+            <button type="button" className="btn secondary small" onClick={() => {
+              if (linkUrl.trim()) { set({ links: [...draft.links, { label: linkLabel.trim(), url: linkUrl.trim() }] }); setLinkLabel(''); setLinkUrl(''); }
+            }}>Adicionar link</button>
+          </div>
+        </div>
+        <div className="full"><b>Tickets Businessmap vinculados</b>
+          {state.tickets.length === 0 && <p className="muted">Nenhum retrato salvo; informe IDs manualmente ou busque na visão Businessmap.</p>}
+          {state.tickets.map((tk) => (
+            <label key={tk.id} className="checkrow">
+              <input type="checkbox" checked={draft.ticketIds.includes(tk.id)}
+                onChange={(e) => set({
+                  ticketIds: e.target.checked ? [...draft.ticketIds, tk.id] : draft.ticketIds.filter((x) => x !== tk.id),
+                })} />
+              #{tk.id} {tk.title} <span className="muted">({tk.column || 'status oficial desconhecido'})</span></label>
+          ))}
+          <label style={{ marginTop: 8 }}>IDs manuais adicionais (separados por vírgula)
+            <input value={manualTickets} onChange={(e) => setManualTickets(e.target.value)} placeholder="123, 456" /></label>
+        </div>
+        {draft.history.length > 0 && (
+          <div className="full"><b>Histórico</b>
+            <ul className="muted">{[...draft.history].reverse().slice(0, 12).map((h, i) => (
+              <li key={i}>{new Date(h.at).toLocaleString('pt-BR')} — {h.text}</li>))}</ul></div>
+        )}
+        <div className="actions full">
+          <button className="btn" type="submit">Salvar tarefa</button>
+          <button className="btn secondary" type="button" onClick={close}>Cancelar</button>
+          <span className="spacer" />
+          {exists && <button className="btn danger" type="button"
+            onClick={() => { if (window.confirm('Excluir esta tarefa?')) remove(draft.id); }}>Excluir</button>}
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function ThemeForm({ state, initial, close, save, setState, say }: {
+  state: AppState; initial: Theme; close: () => void; save: (t: Theme) => void;
+  setState: (fn: (s: AppState) => AppState) => void; say: (m: string) => void;
+}) {
+  const [draft, setDraft] = useState<Theme>(initial);
+  const [taskDest, setTaskDest] = useState('');
+  const [subDest, setSubDest] = useState('promover');
+  const set = (patch: Partial<Theme>) => setDraft((d) => ({ ...d, ...patch }));
+  const exists = state.themes.some((t) => t.id === initial.id);
+  const linkedTasks = state.tasks.filter((t) => t.themeId === initial.id);
+  const children = subthemesOf(state, initial.id);
+  const otherRoots = state.themes.filter((t) => !t.parentId && t.id !== initial.id && !t.archived);
+  const deleteTheme = () => {
+    if (!window.confirm(`Excluir "${initial.name}"? As tarefas vinculadas serão tratadas conforme o destino escolhido.`)) return;
+    setState((s) => ({
+      ...s,
+      tasks: s.tasks.map((t) => t.themeId === initial.id ? { ...t, themeId: taskDest || null } : t),
+      themes: s.themes
+        .filter((t) => t.id !== initial.id)
+        .map((t) => {
+          if (t.parentId !== initial.id) return t;
+          if (subDest === 'promover') return { ...t, parentId: null };
+          if (subDest === 'arquivar') return { ...t, archived: true };
+          return { ...t, parentId: subDest };
+        }),
+    }));
+    close(); say('Tema excluído com tarefas tratadas.');
+  };
+  return (
+    <Modal title={exists ? 'Editar tema/subtema' : initial.parentId ? 'Novo subtema' : 'Novo tema'} close={close}>
+      <form className="form" onSubmit={(e) => {
+        e.preventDefault();
+        if (draft.name.trim()) save({ ...draft, name: draft.name.trim(), updatedAt: nowIso() });
+      }}>
+        <label className="full">Nome *
+          <input autoFocus required value={draft.name} onChange={(e) => set({ name: e.target.value })} /></label>
+        <label>Tema pai (mover subtema)
+          <select value={draft.parentId ?? ''} disabled={children.length > 0}
+            onChange={(e) => set({ parentId: e.target.value || null })}>
+            <option value="">É um tema (sem pai)</option>
+            {otherRoots.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          {children.length > 0 && <span className="muted">Tema com subtemas não pode virar subtema.</span>}</label>
+        <label>Cor<input type="color" value={draft.color} onChange={(e) => set({ color: e.target.value })} /></label>
+        <label>Saúde
+          <select value={draft.health} onChange={(e) => set({ health: e.target.value as Health })}>
+            <option value="verde">Verde</option><option value="amarelo">Amarelo</option><option value="vermelho">Vermelho</option>
+          </select></label>
+        <label>Responsável
+          <select value={draft.ownerId ?? ''} onChange={(e) => set({ ownerId: e.target.value || null })}>
+            <option value="">Sem responsável</option>
+            {state.people.filter((p) => !p.archived).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select></label>
+        <PeopleChecks state={state} label="Stakeholders" value={draft.stakeholderIds}
+          onChange={(v) => set({ stakeholderIds: v })} />
+        <label className="full">Descrição/objetivo
+          <textarea value={draft.description} onChange={(e) => set({ description: e.target.value })} /></label>
+        <label className="full">Próximos marcos
+          <textarea value={draft.milestones} onChange={(e) => set({ milestones: e.target.value })} /></label>
+        <label className="full">Riscos
+          <textarea value={draft.risks} onChange={(e) => set({ risks: e.target.value })} /></label>
+        <label className="full">Decisões pendentes
+          <textarea value={draft.decisions} onChange={(e) => set({ decisions: e.target.value })} /></label>
+        <label className="checkrow"><input type="checkbox" checked={draft.archived}
+          onChange={(e) => set({ archived: e.target.checked })} /> Arquivado</label>
+        <div className="actions full">
+          <button className="btn" type="submit">Salvar</button>
+          <button className="btn secondary" type="button" onClick={close}>Cancelar</button>
+        </div>
+      </form>
+      {exists && (
+        <section style={{ borderTop: '1px solid var(--border)', marginTop: 18, paddingTop: 14 }}>
+          <h3>Excluir com segurança</h3>
+          <p className="muted">{linkedTasks.length} tarefa(s) diretamente vinculadas
+            {children.length ? ` e ${children.length} subtema(s)` : ''}. Escolha o destino antes de excluir.</p>
+          <div className="form">
+            <label>Destino das tarefas vinculadas
+              <select value={taskDest} onChange={(e) => setTaskDest(e.target.value)}>
+                <option value="">Deixar sem tema</option>
+                {state.themes.filter((t) => t.id !== initial.id && !t.archived).map((t) => (
+                  <option key={t.id} value={t.id}>{themePath(state, t.id)}</option>))}
+              </select></label>
+            {children.length > 0 && (
+              <label>Destino dos subtemas
+                <select value={subDest} onChange={(e) => setSubDest(e.target.value)}>
+                  <option value="promover">Promover a temas</option>
+                  <option value="arquivar">Arquivar subtemas</option>
+                  {otherRoots.map((t) => <option key={t.id} value={t.id}>Mover para {t.name}</option>)}
+                </select></label>
+            )}
+          </div>
+          <div className="actions"><button className="btn danger" onClick={deleteTheme}>Excluir tema</button></div>
+        </section>
+      )}
+    </Modal>
+  );
+}
+
+function PersonForm({ initial, close, save }: {
+  initial: Person; close: () => void; save: (p: Person) => void;
+}) {
+  const [draft, setDraft] = useState<Person>(initial);
+  const set = (patch: Partial<Person>) => setDraft((d) => ({ ...d, ...patch }));
+  return (
+    <Modal title={initial.name ? 'Editar pessoa' : 'Nova pessoa'} close={close}>
+      <form className="form" onSubmit={(e) => {
+        e.preventDefault();
+        if (draft.name.trim()) save({ ...draft, name: draft.name.trim(), updatedAt: nowIso() });
+      }}>
+        <label className="full">Nome *
+          <input autoFocus required value={draft.name} onChange={(e) => set({ name: e.target.value })} /></label>
+        <label>E-mail<input type="email" value={draft.email} onChange={(e) => set({ email: e.target.value })} /></label>
+        <label>Papel/função<input value={draft.role} onChange={(e) => set({ role: e.target.value })} /></label>
+        <label className="full">Notas<textarea value={draft.notes} onChange={(e) => set({ notes: e.target.value })} /></label>
+        <label className="checkrow"><input type="checkbox" checked={draft.archived}
+          onChange={(e) => set({ archived: e.target.checked })} /> Arquivada (mantém histórico)</label>
+        <div className="actions full">
+          <button className="btn" type="submit">Salvar</button>
+          <button className="btn secondary" type="button" onClick={close}>Cancelar</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

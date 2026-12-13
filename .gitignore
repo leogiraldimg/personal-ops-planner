@@ -13,5 +13,10 @@ exports/
 # Dependências e builds
 node_modules/
 dist/
+dist-single/
 build/
+test-results/
+playwright-report/
 .DS_Store
+
+*.tsbuildinfo

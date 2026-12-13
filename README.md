@@ -1,37 +1,99 @@
 # Personal Ops Planner
 
-Planner pessoal para controle de atividades, temas e acompanhamentos, com visão Kanban.
+Planner pessoal local-first para controle de atividades, temas e acompanhamentos,
+com Kanban, dashboard e vínculo somente leitura com tickets do Businessmap.
 
-## Objetivo
+## Funcionalidades
 
-Substituir uma lista simples de tarefas por uma camada pessoal de gestão que permita:
+- **Temas e subtemas dinâmicos**, sem nenhuma carga inicial: CRUD, reordenar,
+  arquivar/reativar, mover subtema, exclusão segura com destino para tarefas e
+  subtemas, saúde (verde/amarelo/vermelho), responsável, stakeholders, marcos,
+  riscos e decisões. Tarefas podem ficar **sem tema**.
+- **Pessoas/stakeholders dinâmicos**, visão por pessoa (carga, atrasos, bloqueios,
+  sem atualização) e pauta automática de 1:1 copiável.
+- **Tarefas completas**: captura rápida/triagem, próximo passo, tipo, prioridade,
+  responsável, envolvidos, prazo, check-in/cobrança, bloqueio, checklist, notas,
+  histórico, links, recorrências e alertas (prazo/follow-up vencidos, parada,
+  sem próximo passo).
+- **Visões**: dashboard executivo, Kanban com arrastar e soltar e limite de WIP
+  configurável, Hoje, Semana, lista/tabela, calendário, por pessoa, por
+  tema/subtema, aguardando terceiros, busca e filtros (incl. sem tema/sem ticket).
+- **Businessmap somente leitura**: busca e vínculo de tickets ao backlog oficial,
+  status oficial separado do acompanhamento local, última sincronização,
+  divergências, tickets sem acompanhamento e cobertura por tema. Vínculo manual
+  por ID/URL quando a API não estiver configurada.
+- **Relatórios**: resumo semanal por tema em texto pronto para copiar para
+  e-mail/Teams e download em Markdown.
+- **Importação do Microsoft To Do** por CSV, JSON ou texto, com prévia.
+- **Backup JSON** exportável/importável, sem a chave de API.
 
-- controlar atividades próprias;
-- organizar temas e subtemas que mudam ao longo do tempo;
-- acompanhar atividades de outras pessoas e follow-ups com terceiros;
-- enxergar o estado do trabalho em dashboard, Kanban e visões por dia, semana, pessoa e tema;
-- acompanhar recorrências, follow-ups, bloqueios e pautas de 1:1;
-- importar tarefas do Microsoft To Do;
-- vincular tarefas a tickets do Businessmap, que permanece como backlog oficial.
+Fora do MVP: integração direta com Outlook/Teams, uso multiusuário, escrita no
+Businessmap, backend e sincronização entre dispositivos.
 
-## Princípios
+## Como rodar
 
-- **Local-first:** os dados pessoais ficam no ambiente do usuário, com exportação e importação para backup.
-- **Sem carga inicial de temas:** temas e subtemas começam vazios e são cadastrados pelo usuário.
-- **Tema opcional:** uma tarefa pode ser criada e mantida sem tema associado.
-- **Businessmap somente leitura:** a aplicação busca e vincula tickets, mas não cria, move, comenta ou altera tickets no Businessmap.
-- **Sem dados sensíveis no repositório:** chaves de API, dados corporativos e backups nunca são versionados.
+Pré-requisito: Node.js 20+.
 
-## Stack
+```bash
+npm install
+npm run dev        # desenvolvimento (Vite)
+npm test           # testes de domínio (Vitest)
+npm run typecheck  # TypeScript estrito
+npm run build      # build estático em dist/
+npm run preview    # serve o build localmente
+```
 
-- React + TypeScript + Vite.
-- IndexedDB para persistência local.
-- Build estático, com opção de HTML único autocontido para uso offline.
-- Cliente Businessmap isolado, somente leitura.
-- Vitest e Playwright para testes.
-- Sem backend no MVP.
+### HTML único offline
 
-## Estado
+```bash
+npm run build:single
+# gera dist-single/index.html — um único arquivo autocontido,
+# que pode ser copiado e aberto no navegador sem servidor.
+```
 
-Fase de especificação do MVP. Veja [docs/requisitos.md](docs/requisitos.md) e
+Os dados ficam no **IndexedDB do navegador** onde o arquivo é aberto e sobrevivem
+a reload. Trocar de navegador/computador exige exportar e importar o backup.
+
+## Backup e importação
+
+- **Dados e configurações → Exportar backup**: baixa um JSON com temas, pessoas,
+  tarefas, retratos de tickets e configurações. A chave do Businessmap **nunca**
+  entra no backup.
+- **Importar backup**: substitui os dados locais (com migração de schema).
+- **Importar do Microsoft To Do**: aceita CSV (colunas `Title`/`Título`,
+  `Due Date`/`Vencimento`, `List`/`Lista`, `Status`, `Notes`/`Notas`, separador
+  `,` ou `;`), JSON (lista de objetos com `title`, `dueDate`, `list`, `notes`) ou
+  texto (uma tarefa por linha; `- [ ]` pendente, `- [x]` concluída). Há prévia
+  antes de importar e opção de criar temas a partir das listas.
+
+## Businessmap (somente leitura)
+
+1. Na visão **Businessmap**, informe o subdomínio da conta
+   (ex.: `minha-empresa`, de `minha-empresa.kanbanize.com`).
+2. Gere uma chave de API na sua conta Businessmap (My Account → API) e cole no
+   campo mascarado. Ela é salva apenas no IndexedDB local, separada dos dados
+   exportáveis, e pode ser removida a qualquer momento.
+3. Busque tickets, vincule a tarefas ou crie tarefas locais a partir deles.
+   Use **Sincronizar retratos salvos** para atualizar status/prazo oficiais.
+
+A aplicação usa exclusivamente `GET` na API v2 (`/boards`, `/cards`,
+`/cards/{id}`). Não há nenhum código de escrita: ela nunca cria, move, comenta
+ou altera tickets.
+
+**Limitações/CORS:** a chamada direta do navegador à API depende das permissões
+da conta e das políticas do ambiente (CORS, proxy corporativo). Se for
+bloqueada, o vínculo manual por ID/URL continua funcionando, e um transporte
+aprovado (por exemplo, Power Automate) pode ser adotado depois sem mudar o
+domínio, pois o cliente está isolado em `src/infra/businessmap.ts`.
+
+## Arquitetura
+
+- React + TypeScript + Vite, sem backend.
+- `src/domain/` — tipos e regras puras (alertas, filtros, relatórios, cobertura,
+  divergências, recorrência, backup/migração, importação) com testes Vitest.
+- `src/infra/` — IndexedDB (`db.ts`) e cliente Businessmap somente leitura.
+- `src/ui`/`src/App.tsx` — interface em pt-BR, responsiva e operável por teclado
+  nos fluxos principais (inclusive mover cards sem arrastar).
+
+Veja também [docs/requisitos.md](docs/requisitos.md) e
 [docs/arquitetura.md](docs/arquitetura.md).

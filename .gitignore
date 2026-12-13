@@ -1,0 +1,17 @@
+# Dados locais e backups
+*.local.json
+backup*.json
+exports/
+
+# Segredos
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Dependências e builds
+node_modules/
+dist/
+build/
+.DS_Store

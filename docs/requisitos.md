@@ -1,5 +1,14 @@
 # Requisitos do MVP
 
+## Stack adotada
+
+- React + TypeScript + Vite.
+- IndexedDB para persistência local, com exportação/importação em JSON.
+- Build estático e opção de HTML único autocontido para uso offline.
+- Cliente Businessmap isolado em camada própria, somente leitura.
+- Vitest para testes de domínio e Playwright para fluxos principais.
+- Sem backend, banco remoto ou hospedagem obrigatória no MVP.
+
 ## Estrutura
 
 - Cadastro dinâmico e hierárquico de temas e subtemas.

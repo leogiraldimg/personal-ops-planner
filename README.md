@@ -20,6 +20,16 @@ Substituir uma lista simples de tarefas por uma camada pessoal de gestão que pe
 - **Businessmap somente leitura:** a aplicação busca e vincula tickets, mas não cria, move, comenta ou altera tickets no Businessmap.
 - **Sem dados sensíveis no repositório:** chaves de API, dados corporativos e backups nunca são versionados.
 
+## Stack
+
+- React + TypeScript + Vite.
+- IndexedDB para persistência local.
+- Build estático, com opção de HTML único autocontido para uso offline.
+- Cliente Businessmap isolado, somente leitura.
+- Vitest e Playwright para testes.
+- Sem backend no MVP.
+
 ## Estado
 
-Fase de especificação do MVP. Veja [docs/requisitos.md](docs/requisitos.md).
+Fase de especificação do MVP. Veja [docs/requisitos.md](docs/requisitos.md) e
+[docs/arquitetura.md](docs/arquitetura.md).

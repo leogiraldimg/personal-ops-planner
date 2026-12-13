@@ -15,7 +15,8 @@ import {
 } from './infra/db';
 import {
   FILE_NAME, PlannerFile, PlannerFileHandle, describeFileError, fileAccessSupported,
-  isAbortError, pickExistingFile, pickNewFile, queryFilePermission, requestFilePermission,
+  isAbortError, pickExistingFile, pickNewFile, plannerTabLock, queryFilePermission,
+  requestFilePermission,
 } from './infra/fileStore';
 import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap';
 
@@ -204,19 +205,17 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      // Uma aba por vez sobre o mesmo arquivo (quando Web Locks está disponível).
-      if (navigator.locks) {
-        const acquired = await new Promise<boolean>((resolve) => {
-          void navigator.locks.request(
-            'personal-ops-planner-file', { ifAvailable: true },
-            async (lock) => {
-              resolve(lock != null);
-              if (lock) await new Promise<never>(() => undefined); // segura até fechar a aba
-            },
-          ).catch(() => resolve(true));
-        });
-        if (!acquired && !cancelled) { setPhase('locked'); return; }
+      // Uma aba por vez sobre o mesmo arquivo. A aquisição é idempotente na
+      // própria aba para o StrictMode/HMR não gerar falso "outra aba".
+      const acquired = await plannerTabLock.acquire();
+      if (!acquired) {
+        if (!cancelled) setPhase('locked');
+        // Se a outra aba fechar, esta assume automaticamente.
+        const released = await plannerTabLock.wait();
+        if (released && !cancelled) window.location.reload();
+        return;
       }
+      if (cancelled) return;
       const [legacyState, handle] = await Promise.all([
         loadLegacyState(),
         loadFileHandle().catch(() => null),
@@ -448,7 +447,7 @@ function FileGate(props: {
           <>
             <p><b>O planner já está aberto em outra aba.</b></p>
             <p className="muted">Para não gravar o mesmo arquivo de dois lugares ao mesmo tempo,
-              feche a outra aba e recarregue esta página.</p>
+              feche a outra aba; esta página continuará automaticamente.</p>
             <div className="actions"><button className="btn" onClick={() => window.location.reload()}>Recarregar</button></div>
           </>
         )}

@@ -21,6 +21,73 @@ interface PickerWindow {
 }
 
 export const FILE_NAME = 'personal-ops-planner.sqlite';
+
+type LockCallback = (lock: unknown | null) => Promise<void>;
+export interface PlannerLockManager {
+  request(name: string, options: { ifAvailable?: boolean }, callback: LockCallback): Promise<void>;
+}
+
+/**
+ * Trava de aba única idempotente dentro da mesma aba.
+ *
+ * O React StrictMode monta/desmonta/remonta efeitos em desenvolvimento. Se cada
+ * montagem pedisse a Web Lock de novo, a primeira montagem seguraria a trava e a
+ * segunda concluiria, incorretamente, que existe outra aba aberta. Por isso a
+ * aquisição é compartilhada por um singleton global da aba (inclusive entre
+ * recarregamentos de módulo do HMR).
+ */
+export class PlannerTabLock {
+  private acquisition: Promise<boolean> | null = null;
+  private waiting: Promise<boolean> | null = null;
+
+  constructor(private readonly locks: PlannerLockManager | undefined) {}
+
+  acquire(): Promise<boolean> {
+    if (!this.locks) return Promise.resolve(true);
+    if (!this.acquisition) {
+      this.acquisition = new Promise<boolean>((resolve) => {
+        void this.locks!.request(
+          'personal-ops-planner-file',
+          { ifAvailable: true },
+          async (lock) => {
+            resolve(lock != null);
+            if (lock) await new Promise<never>(() => undefined);
+          },
+        ).catch(() => resolve(true));
+      });
+    }
+    return this.acquisition;
+  }
+
+  /** Aguarda a outra aba fechar e então segura a trava nesta aba. */
+  wait(): Promise<boolean> {
+    if (!this.locks) return Promise.resolve(true);
+    if (!this.waiting) {
+      this.waiting = new Promise<boolean>((resolve) => {
+        void this.locks!.request(
+          'personal-ops-planner-file',
+          {},
+          async (lock) => {
+            resolve(lock != null);
+            if (lock) await new Promise<never>(() => undefined);
+          },
+        ).catch(() => resolve(false));
+      });
+    }
+    return this.waiting;
+  }
+}
+
+const tabLockGlobal = globalThis as typeof globalThis & {
+  __personalOpsPlannerTabLock?: PlannerTabLock;
+};
+if (!tabLockGlobal.__personalOpsPlannerTabLock) {
+  const locks = typeof navigator !== 'undefined'
+    ? (navigator as Navigator & { locks?: PlannerLockManager }).locks
+    : undefined;
+  tabLockGlobal.__personalOpsPlannerTabLock = new PlannerTabLock(locks);
+}
+export const plannerTabLock = tabLockGlobal.__personalOpsPlannerTabLock;
 const PICKER_TYPES = [{
   description: 'Banco de dados do Personal Ops Planner (SQLite)',
   accept: { 'application/vnd.sqlite3': ['.sqlite', '.db'] },

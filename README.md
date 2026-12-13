@@ -9,7 +9,9 @@ Substituir uma lista simples de tarefas por uma camada pessoal de gestão que pe
 - controlar atividades próprias;
 - organizar temas e subtemas que mudam ao longo do tempo;
 - acompanhar atividades de outras pessoas e follow-ups com terceiros;
-- enxergar o estado do trabalho em Kanban e em visões por dia, semana, pessoa e tema;
+- enxergar o estado do trabalho em dashboard, Kanban e visões por dia, semana, pessoa e tema;
+- acompanhar recorrências, follow-ups, bloqueios e pautas de 1:1;
+- importar tarefas do Microsoft To Do;
 - vincular tarefas a tickets do Businessmap, que permanece como backlog oficial.
 
 ## Princípios

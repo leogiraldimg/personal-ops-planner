@@ -29,3 +29,5 @@ Testes de domínio usarão Vitest e fluxos principais usarão Playwright.
 - Chaves de API nunca são versionadas, embutidas no build ou incluídas no backup.
 - A viabilidade da chamada direta ao Businessmap depende das permissões e das
   políticas do ambiente onde a aplicação será executada.
+- Integração direta com Outlook/Teams e uso multiusuário pelo time ficam fora
+  do MVP; relatórios podem ser copiados manualmente para e-mail ou Teams.

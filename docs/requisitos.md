@@ -9,13 +9,23 @@
 - Vitest para testes de domínio e Playwright para fluxos principais.
 - Sem backend, banco remoto ou hospedagem obrigatória no MVP.
 
-## Estrutura
+## Temas e subtemas
 
 - Cadastro dinâmico e hierárquico de temas e subtemas.
 - Nenhum tema ou subtema pré-cadastrado.
 - Criar, editar, renomear, reordenar, arquivar, reativar e mover subtemas entre temas.
 - Exclusão de tema/subtema somente com tratamento das tarefas vinculadas.
+- Tema com descrição/objetivo, cor, responsável, stakeholders, saúde
+  (verde/amarelo/vermelho), próximos marcos, riscos e decisões pendentes.
+- Selecionar um tema inclui seus subtemas em filtros, visões e relatórios.
 - Tarefas podem existir sem tema associado; filtro e relatório devem mostrar itens sem tema.
+
+## Pessoas
+
+- Cadastro dinâmico de pessoas e stakeholders.
+- Criar, editar, arquivar e reativar pessoas sem perder o histórico das tarefas.
+- Visão por pessoa com carga, atrasos, bloqueios e itens sem atualização.
+- Pauta automática de 1:1 a partir das tarefas, follow-ups e decisões da pessoa.
 
 ## Tarefas
 
@@ -23,10 +33,17 @@
 - Título, descrição, próximo passo, tipo, responsável, envolvidos, tema/subtema opcional,
   prioridade, prazo, data de check-in/cobrança, bloqueio, checklist, notas, histórico e links.
 - Tipos previstos: própria, delegada, monitoramento, decisão e follow-up.
+- Recorrências para rituais e atividades repetidas.
+- Alertas de tarefa parada, follow-up vencido, prazo vencido e ausência de próximo passo.
+- Importação de tarefas do Microsoft To Do.
 
 ## Visões
 
-- Kanban com arrastar e soltar.
+- Dashboard executivo com saúde dos temas, atrasos, bloqueios, decisões pendentes,
+  follow-ups vencidos e cobertura do backlog.
+- Kanban com arrastar e soltar e limite de trabalho em andamento.
+- Colunas iniciais: Triagem, A fazer, Em andamento, Aguardando terceiros, Bloqueado,
+  Em revisão/decisão e Concluído.
 - Hoje, semana, lista/tabela e calendário.
 - Por pessoa, por tema/subtema e aguardando terceiros.
 - Busca e filtros, incluindo tarefas sem tema e sem ticket vinculado.
@@ -35,14 +52,25 @@
 
 - Integração somente leitura e vínculo.
 - Buscar tickets e vincular um ou vários tickets a uma tarefa.
+- Criar uma tarefa local a partir de um ticket, sem escrever no Businessmap.
 - Exibir ID, título, board, coluna/status oficial, responsável, prazo e link.
 - Manter o status oficial do Businessmap separado do status pessoal de acompanhamento.
 - Mostrar a última sincronização e sinalizar dados desatualizados.
+- Sinalizar divergências entre ticket e acompanhamento local.
+- Listar tickets sem acompanhamento local e cobertura do backlog por tema/subtema.
 - Nunca criar, mover, comentar ou alterar tickets no Businessmap.
 - Chave de API configurada localmente pelo usuário, mascarada e fora de backups e do repositório.
 
 ## Relatórios e dados
 
 - Resumo semanal por tema, com concluídas, atrasadas, bloqueios e decisões pendentes.
+- Relatório em texto pronto para copiar para e-mail ou Teams, sem integração direta.
 - Exportação/importação de backup.
 - Aplicação local-first, utilizável offline após o carregamento inicial.
+
+## Fora do MVP
+
+- Integração direta com Outlook ou Teams.
+- Uso multiusuário ou atualização compartilhada pelo time.
+- Escrita no Businessmap.
+- Backend, sincronização entre dispositivos e banco remoto.

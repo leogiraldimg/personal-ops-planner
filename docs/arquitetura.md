@@ -166,6 +166,28 @@ com `Cache-Control: no-store`; não armazena nem registra credenciais/token.
   limitação de CORS e o vínculo manual permanece disponível.
 - Erros distinguem a etapa (obter token × consultar tickets) e incluem
   status/código seguro quando houver, sem vazar segredo.
+- Em rede corporativa, o fetch upstream do Node (dev/preview/diagnóstico)
+  respeita `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` via undici `ProxyAgent`
+  (`proxy/corporate-proxy.mjs`, somente Node — fora do bundle e do worker).
+  Falhas upstream devolvem `502` com causa sanitizada de allowlist
+  (ex.: `ENOTFOUND`, `UPSTREAM_TIMEOUT`,
+  `UNABLE_TO_VERIFY_LEAF_SIGNATURE`), timeout de 15 s e redirect não seguido
+  (`businessmap_proxy_upstream_redirect`), sem mensagem/stack/host interno.
+  Falha do navegador ao falar com o próprio proxy é
+  `LOCAL_PROXY_UNREACHABLE`, distinta do `502`.
+- Certificado corporativo: verificação TLS ligada por padrão, com
+  `NODE_EXTRA_CA_CERTS`, `BUSINESSMAP_CA_CERT_PATH` (dispatcher undici com
+  CA configurável) ou `--use-system-ca` quando o Node suporta
+  (`dev:system-ca`/`preview:system-ca`). Por decisão explícita do usuário
+  para o ambiente corporativo, há opt-in local escopado
+  `BUSINESSMAP_TLS_VERIFY=false` (somente esse valor) no processo
+  Vite/diagnóstico: desativa a verificação apenas no fetch upstream do
+  Businessmap, combinável com proxy corporativo, nunca padrão e nunca no
+  worker/homologação, sem `NODE_TLS_REJECT_UNAUTHORIZED` global. O
+  middleware devolve `x-businessmap-tls-verify: disabled` e a UI mostra
+  aviso persistente de risco MITM para Client Secret/token.
+  `npm run diagnose:businessmap -- <subdomínio>` testa DNS/TLS/proxy só com
+  credenciais falsas (esperado `401 invalid_client`).
 
 
 ## ADR-0006 — Comentários e anexos locais por ticket no SQLite

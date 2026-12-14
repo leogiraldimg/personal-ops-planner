@@ -201,7 +201,7 @@ export function applyStatusChange(s: AppState, taskId: string, status: Status): 
   return { ...s, tasks };
 }
 
-/* ---------- Backup: export/import com migração. Nunca inclui chave de API. ---------- */
+/* ---------- Backup: export/import com migração. Nunca inclui credenciais OAuth. ---------- */
 export function exportBackup(s: AppState): string {
   const { themes, people, tasks, tickets, settings } = s;
   return JSON.stringify({

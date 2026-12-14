@@ -27,7 +27,7 @@ com Kanban, dashboard e vínculo somente leitura com tickets do Businessmap.
 - **Importação do Microsoft To Do** por CSV, JSON ou texto, com prévia.
 - **Persistência em SQLite em arquivo no disco** (`personal-ops-planner.sqlite`),
   escolhido por você e gravado automaticamente a cada alteração.
-- **Backup JSON** e **exportação/importação .sqlite**, sem a chave de API.
+- **Backup JSON** e **exportação/importação .sqlite**, sem credenciais OAuth.
 
 Fora do MVP: integração direta com Outlook/Teams, uso multiusuário, escrita no
 Businessmap, backend e sincronização entre dispositivos.
@@ -61,7 +61,7 @@ Os dados vivem **somente** num arquivo `personal-ops-planner.sqlite` no seu
 disco, num schema relacional versionado (temas, subtemas, pessoas, tarefas,
 checklist, histórico, links, tickets e vínculos). Não há cópia principal no
 navegador: o IndexedDB guarda apenas a referência do arquivo (para reabrir),
-a chave do Businessmap e, durante a migração, o estado legado.
+as credenciais OAuth do Businessmap e, durante a migração, o estado legado.
 
 1. Ao abrir, crie um arquivo novo ou abra um existente (Chrome ou Edge, que
    suportam a File System Access API). Guarde-o numa pasta com backup, por
@@ -79,14 +79,14 @@ a chave do Businessmap e, durante a migração, o estado legado.
    aba quando o navegador suporta Web Locks.
 
 O arquivo é um SQLite comum e pode ser inspecionado com qualquer ferramenta
-SQLite. A chave do Businessmap nunca entra nele.
+SQLite. As credenciais OAuth do Businessmap nunca entram nele.
 
 ## Backup e importação
 
 - **Dados e configurações → Baixar .sqlite**: baixa uma cópia do banco atual.
   **Importar .sqlite** substitui os dados e grava no arquivo conectado.
 - **Exportar backup**: baixa um JSON com temas, pessoas,
-  tarefas, retratos de tickets e configurações. A chave do Businessmap **nunca**
+  tarefas, retratos de tickets e configurações. As credenciais OAuth do Businessmap **nunca**
   entra no backup.
 - **Importar backup**: substitui os dados locais (com migração de schema).
 - **Importar do Microsoft To Do**: aceita CSV (colunas `Title`/`Título`,
@@ -99,15 +99,20 @@ SQLite. A chave do Businessmap nunca entra nele.
 
 1. Na visão **Businessmap**, informe o subdomínio da conta
    (ex.: `minha-empresa`, de `minha-empresa.kanbanize.com`).
-2. Gere uma chave de API na sua conta Businessmap (My Account → API) e cole no
-   campo mascarado. Ela é salva apenas no IndexedDB local, separada dos dados
-   exportáveis, e pode ser removida a qualquer momento.
+2. Crie credenciais OAuth na sua conta Businessmap
+   (**My Account → API → OAuth credentials**) e informe Client ID e Client
+   Secret. Eles são salvos apenas no IndexedDB local, separados dos dados
+   exportáveis, e podem ser removidos a qualquer momento. Não cadastre um
+   Client Secret real no ambiente público de homologação.
 3. Busque tickets, vincule a tarefas ou crie tarefas locais a partir deles.
    Use **Sincronizar retratos salvos** para atualizar status/prazo oficiais.
 
-A aplicação usa exclusivamente `GET` na API v2 (`/boards`, `/cards`,
-`/cards/{id}`). Não há nenhum código de escrita: ela nunca cria, move, comenta
-ou altera tickets.
+A autenticação usa OAuth 2.0 client credentials: `POST /oauth/token` com
+HTTP Basic e `grant_type=client_credentials`; o access token fica somente em
+memória, é reutilizado até perto do vencimento e renovado automaticamente.
+As chamadas de dados usam exclusivamente `GET` na API v2 (`/boards`, `/cards`,
+`/cards/{id}`) com `Authorization: Bearer`. Não há código de escrita de dados:
+a aplicação nunca cria, move, comenta ou altera tickets.
 
 **Limitações/CORS:** a chamada direta do navegador à API depende das permissões
 da conta e das políticas do ambiente (CORS, proxy corporativo). Se for

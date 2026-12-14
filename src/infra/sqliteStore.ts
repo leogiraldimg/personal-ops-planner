@@ -9,7 +9,7 @@ import { migrateState } from '../domain/logic';
  * SQLite real (sql.js/WASM) com schema relacional versionado.
  * O arquivo .sqlite escolhido pelo usuário é a ÚNICA fonte principal dos dados:
  * carregamos os bytes, operamos em memória e exportamos os bytes de volta ao disco.
- * A chave do Businessmap nunca entra neste banco.
+ * As credenciais OAuth do Businessmap nunca entram neste banco.
  */
 export const SQLITE_APP_ID = 'personal-ops-planner';
 export const SQLITE_SCHEMA_VERSION = 1;

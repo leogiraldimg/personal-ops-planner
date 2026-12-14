@@ -1,30 +1,181 @@
 import { Ticket, nowIso } from '../domain/types';
 
 /**
- * Cliente Businessmap SOMENTE LEITURA.
- * Usa exclusivamente GET na API v2. Não existe nenhum método de escrita aqui:
- * a aplicação nunca cria, move, comenta ou altera tickets.
- * A chave é informada pelo usuário, fica só no IndexedDB local e nunca entra
- * em backup, build ou repositório.
+ * Cliente Businessmap SOMENTE LEITURA de dados.
+ * Autenticação OAuth 2.0 client credentials: o único POST é /oauth/token;
+ * todas as chamadas de dados usam GET com Authorization: Bearer.
+ * Client ID/secret ficam somente no IndexedDB local (fora do SQLite/backups)
+ * e o access token vive apenas em memória.
  */
-export interface BusinessmapConfig { subdomain: string; apiKey: string }
+export interface BusinessmapConfig {
+  subdomain: string;
+  clientId: string;
+  clientSecret: string;
+}
 
-const baseUrl = (subdomain: string) =>
-  `https://${subdomain.trim().replace(/^https?:\/\//, '').replace(/\.kanbanize\.com.*$/, '')}.kanbanize.com/api/v2`;
+type FetchFn = typeof fetch;
+
+export interface BusinessmapClientOptions {
+  fetchFn?: FetchFn;
+  now?: () => number;
+}
+
+interface CachedToken {
+  accessToken: string;
+  expiresAt: number;
+}
+
+const TOKEN_EXPIRY_MARGIN_MS = 60_000;
+
+export const normalizeBusinessmapSubdomain = (subdomain: string): string =>
+  subdomain.trim().replace(/^https?:\/\//, '').replace(/\.kanbanize\.com.*$/, '').replace(/\/$/, '');
+
+const hostUrl = (subdomain: string) =>
+  `https://${normalizeBusinessmapSubdomain(subdomain)}.kanbanize.com`;
+const baseUrl = (subdomain: string) => `${hostUrl(subdomain)}/api/v2`;
+
+function basicAuthorization(clientId: string, clientSecret: string): string {
+  // RFC 6749 Appendix B: cada parte é form-urlencoded antes do Basic.
+  const encode = (value: string) => new URLSearchParams([['value', value]]).toString().slice('value='.length);
+  const bytes = new TextEncoder().encode(`${encode(clientId)}:${encode(clientSecret)}`);
+  let binary = '';
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return `Basic ${btoa(binary)}`;
+}
+
+const networkError = () => new Error(
+  'Não foi possível conectar ao Businessmap. Confira o subdomínio, a rede e possíveis bloqueios de CORS/política do navegador.',
+);
+
+async function responseErrorCode(res: Response): Promise<string> {
+  try {
+    const data = await res.clone().json() as Record<string, unknown>;
+    return typeof data.error === 'string' ? data.error : '';
+  } catch {
+    return '';
+  }
+}
+
+export class BusinessmapClient {
+  private cachedToken: CachedToken | null = null;
+  private tokenRequest: Promise<string> | null = null;
+  private readonly fetchFn: FetchFn;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly cfg: BusinessmapConfig,
+    options: BusinessmapClientOptions = {},
+  ) {
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.now = options.now ?? Date.now;
+  }
+
+  private async requestToken(): Promise<string> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${hostUrl(this.cfg.subdomain)}/oauth/token`, {
+        method: 'POST',
+        headers: {
+          Authorization: basicAuthorization(this.cfg.clientId, this.cfg.clientSecret),
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
+      });
+    } catch {
+      throw networkError();
+    }
+
+    if (!res.ok) {
+      const code = await responseErrorCode(res);
+      if (res.status === 400 || res.status === 401 || code === 'invalid_client' || code === 'invalid_grant') {
+        throw new Error('Businessmap recusou as credenciais OAuth. Confira Client ID e Client Secret.');
+      }
+      if (res.status === 403 || code === 'unauthorized_client' || code === 'access_denied') {
+        throw new Error('OAuth não autorizado no Businessmap. Confira se as credenciais OAuth estão ativas e se sua conta tem permissão de API.');
+      }
+      throw new Error(`Businessmap respondeu ${res.status} ao solicitar o token OAuth.`);
+    }
+
+    let data: Record<string, unknown>;
+    try {
+      data = await res.json() as Record<string, unknown>;
+    } catch {
+      throw new Error('Businessmap retornou uma resposta OAuth inválida.');
+    }
+    const accessToken = typeof data.access_token === 'string' ? data.access_token : '';
+    const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : Number(data.expires_in);
+    if (!accessToken) throw new Error('Businessmap não retornou um access token OAuth válido.');
+    const ttlMs = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : 3600_000;
+    this.cachedToken = { accessToken, expiresAt: this.now() + ttlMs };
+    return accessToken;
+  }
+
+  private getToken(forceRefresh = false): Promise<string> {
+    if (!forceRefresh && this.cachedToken
+      && this.cachedToken.expiresAt - TOKEN_EXPIRY_MARGIN_MS > this.now()) {
+      return Promise.resolve(this.cachedToken.accessToken);
+    }
+    if (!this.tokenRequest) {
+      if (forceRefresh) this.cachedToken = null;
+      this.tokenRequest = this.requestToken().finally(() => { this.tokenRequest = null; });
+    }
+    return this.tokenRequest;
+  }
+
+  async getJson(path: string): Promise<unknown> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const accessToken = await this.getToken(attempt > 0);
+      let res: Response;
+      try {
+        res = await this.fetchFn(`${baseUrl(this.cfg.subdomain)}${path}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+        });
+      } catch {
+        throw networkError();
+      }
+      if (res.status === 401 && attempt === 0) {
+        if (this.cachedToken?.accessToken === accessToken) this.cachedToken = null;
+        continue;
+      }
+      if (!res.ok) {
+        if (res.status === 401) {
+          throw new Error('Businessmap recusou o token OAuth (401). Confira as credenciais OAuth e tente novamente.');
+        }
+        if (res.status === 403) {
+          throw new Error('Businessmap negou acesso (403). Confira se OAuth/API estão habilitados e se sua conta tem permissão.');
+        }
+        throw new Error(`Businessmap respondeu ${res.status} em ${path}.`);
+      }
+      return res.json() as Promise<unknown>;
+    }
+    throw new Error('Businessmap recusou o token OAuth (401).');
+  }
+}
+
+/**
+ * Cache de cliente por configuração para reaproveitar o token em memória entre
+ * busca/sincronização. Trocar subdomínio ou credenciais cria um cliente novo.
+ */
+let sharedClient: { cfg: BusinessmapConfig; client: BusinessmapClient } | null = null;
+function clientFor(cfg: BusinessmapConfig): BusinessmapClient {
+  const normalized = {
+    subdomain: normalizeBusinessmapSubdomain(cfg.subdomain),
+    clientId: cfg.clientId.trim(),
+    clientSecret: cfg.clientSecret,
+  };
+  if (!sharedClient
+    || sharedClient.cfg.subdomain !== normalized.subdomain
+    || sharedClient.cfg.clientId !== normalized.clientId
+    || sharedClient.cfg.clientSecret !== normalized.clientSecret) {
+    sharedClient = { cfg: normalized, client: new BusinessmapClient(normalized) };
+  }
+  return sharedClient.client;
+}
 
 async function getJson(cfg: BusinessmapConfig, path: string): Promise<unknown> {
-  const res = await fetch(`${baseUrl(cfg.subdomain)}${path}`, {
-    method: 'GET',
-    headers: { apikey: cfg.apiKey, Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    throw new Error(
-      res.status === 401 || res.status === 403
-        ? 'Businessmap recusou a chave (401/403). Confira subdomínio, chave e permissão de API.'
-        : `Businessmap respondeu ${res.status} em ${path}.`,
-    );
-  }
-  return res.json() as Promise<unknown>;
+  return clientFor(cfg).getJson(path);
 }
 
 type Rec = Record<string, unknown>;
@@ -41,7 +192,7 @@ function toTicket(raw: Rec, subdomain: string, boards: Map<string, string>, colu
     column: str(raw.column_name ?? raw.column ?? raw.status) || columns.get(columnId) || columnId,
     owner: typeof owner === 'object' && owner ? str((owner as Rec).name ?? (owner as Rec).username) : (users.get(str(owner)) || str(owner)),
     dueDate: str(raw.deadline ?? raw.due_date ?? raw.planned_end_date).slice(0, 10),
-    url: `https://${subdomain.trim()}.kanbanize.com/ctrl_board/${boardId || ''}/cards/${id}/details/`,
+    url: `https://${normalizeBusinessmapSubdomain(subdomain)}.kanbanize.com/ctrl_board/${boardId || ''}/cards/${id}/details/`,
     lastSyncedAt: nowIso(),
     manual: false,
   };

@@ -4,7 +4,7 @@ import { migrateState } from '../domain/logic';
 /**
  * IndexedDB guarda SOMENTE:
  * - "file-handle": FileSystemFileHandle do .sqlite escolhido (para reabrir);
- * - "businessmap-key": chave de API, separada e NUNCA exportada;
+ * - "businessmap-oauth": Client ID/secret OAuth, separados e NUNCA exportados;
  * - "state": estado legado da versão anterior, apenas para migração única.
  * Os dados da aplicação vivem no arquivo SQLite no disco.
  */
@@ -65,6 +65,38 @@ export const loadFileHandle = () => kvGet<FileSystemFileHandle>('file-handle');
 export const saveFileHandle = (handle: FileSystemFileHandle) => kvSet('file-handle', handle);
 export const clearFileHandle = () => kvDelete('file-handle');
 
-export const loadApiKey = () => kvGet<string>('businessmap-key');
-export const saveApiKey = (key: string) =>
-  key ? kvSet('businessmap-key', key) : kvDelete('businessmap-key');
+export interface BusinessmapOAuthCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+const LEGACY_BUSINESSMAP_KEY = 'businessmap-key';
+const BUSINESSMAP_OAUTH_KEY = 'businessmap-oauth';
+
+/**
+ * Carrega as credenciais OAuth e apaga o registro legado da autenticação
+ * anterior, para não manter segredo antigo no navegador.
+ */
+export async function loadBusinessmapOAuth(): Promise<BusinessmapOAuthCredentials | null> {
+  await kvDelete(LEGACY_BUSINESSMAP_KEY).catch(() => undefined);
+  const credentials = await kvGet<BusinessmapOAuthCredentials>(BUSINESSMAP_OAUTH_KEY);
+  if (!credentials?.clientId || !credentials?.clientSecret) return null;
+  return { clientId: credentials.clientId, clientSecret: credentials.clientSecret };
+}
+
+export async function saveBusinessmapOAuth(
+  credentials: BusinessmapOAuthCredentials,
+): Promise<void> {
+  await kvDelete(LEGACY_BUSINESSMAP_KEY).catch(() => undefined);
+  await kvSet(BUSINESSMAP_OAUTH_KEY, {
+    clientId: credentials.clientId.trim(),
+    clientSecret: credentials.clientSecret,
+  });
+}
+
+export async function clearBusinessmapOAuth(): Promise<void> {
+  await Promise.all([
+    kvDelete(BUSINESSMAP_OAUTH_KEY),
+    kvDelete(LEGACY_BUSINESSMAP_KEY),
+  ]);
+}

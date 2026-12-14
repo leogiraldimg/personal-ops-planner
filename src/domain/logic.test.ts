@@ -82,11 +82,12 @@ describe('Businessmap (somente leitura/vínculo)', () => {
 });
 
 describe('backup e importação To Do', () => {
-  it('backup não contém chave e importação migra/restaura', () => {
+  it('backup não contém credenciais OAuth e importação migra/restaura', () => {
     const s = state({ tasks: [task('a', 'X')] });
     const text = exportBackup(s);
-    expect(text.toLowerCase()).not.toContain('apikey');
-    expect(text.toLowerCase()).not.toContain('businessmap-key');
+    expect(text.toLowerCase()).not.toContain('clientsecret');
+    expect(text.toLowerCase()).not.toContain('client_secret');
+    expect(text.toLowerCase()).not.toContain('businessmap-oauth');
     const restored = importBackup(text);
     expect(restored.tasks[0]!.title).toBe('X');
     expect(() => importBackup('não-json')).toThrow();

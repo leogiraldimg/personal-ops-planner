@@ -61,7 +61,7 @@
 - Sinalizar divergências entre ticket e acompanhamento local.
 - Listar tickets sem acompanhamento local e cobertura do backlog por tema/subtema.
 - Nunca criar, mover, comentar ou alterar tickets no Businessmap.
-- Chave de API configurada localmente pelo usuário, mascarada e fora de backups e do repositório.
+- Autenticação OAuth 2.0 client credentials com Client ID e Client Secret configurados localmente pelo usuário, secret mascarado e fora do SQLite, backups e repositório; access token somente em memória, com renovação automática.
 
 ## Relatórios e dados
 

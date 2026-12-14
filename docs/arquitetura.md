@@ -26,7 +26,7 @@ Testes de domínio usarão Vitest e fluxos principais usarão Playwright.
 
 - Não há sincronização multiusuário ou entre dispositivos no MVP.
 - Backup e restauração são responsabilidade explícita da aplicação e do usuário.
-- Chaves de API nunca são versionadas, embutidas no build ou incluídas no backup.
+- Credenciais OAuth nunca são versionadas, embutidas no build ou incluídas no backup.
 - A viabilidade da chamada direta ao Businessmap depende das permissões e das
   políticas do ambiente onde a aplicação será executada.
 - Integração direta com Outlook/Teams e uso multiusuário pelo time ficam fora
@@ -41,7 +41,7 @@ A fonte principal e única dos dados é um arquivo `personal-ops-planner.sqlite`
 no disco do usuário, acessado pela File System Access API
 (`showOpenFilePicker`/`showSaveFilePicker`, Chrome/Edge). Não há cópia
 principal em IndexedDB, OPFS ou localStorage; o IndexedDB guarda apenas o
-`FileSystemFileHandle` para reabrir, a chave do Businessmap (separada, nunca
+`FileSystemFileHandle` para reabrir, as credenciais OAuth do Businessmap (separadas, nunca
 exportada) e o estado legado até a migração ser confirmada.
 
 O motor é o **sql.js** (SQLite compilado para WASM), escolhido porque o modelo
@@ -104,3 +104,30 @@ neon sobre áreas densas de leitura.
 - A identidade não reproduz marcas, artes ou personagens de terceiros.
 - Mudanças visuais ficam concentradas em `src/styles.css`, com ajustes
   semânticos pontuais em `src/App.tsx`, sem alterar domínio ou persistência.
+
+
+## ADR-0004 — Businessmap via OAuth client credentials
+
+### Decisão
+
+A integração Businessmap usa OAuth 2.0 `client_credentials`. O cliente envia
+`POST https://{subdomain}.kanbanize.com/oauth/token` com HTTP Basic
+(`client_id:client_secret`, partes form-urlencoded) e corpo
+`grant_type=client_credentials`. As chamadas de dados continuam somente `GET`
+na API v2, com `Authorization: Bearer <access_token>`.
+
+Client ID e Client Secret são configurados pelo usuário (criados em
+**My Account → API → OAuth credentials**) e persistidos apenas no IndexedDB
+local, separados do arquivo SQLite e de qualquer backup/exportação. O access
+token nunca é persistido: fica em memória, é reutilizado até perto do
+vencimento, pedidos simultâneos são deduplicados e uma resposta `401` provoca
+uma única renovação e repetição da consulta.
+
+### Consequências
+
+- O único `POST` da integração é a solicitação de token; não há escrita de
+  dados no Businessmap.
+- A chamada direta continua dependendo de permissões da conta e de CORS/rede
+  do ambiente; o vínculo manual permanece como alternativa.
+- Credenciais reais não devem ser cadastradas no ambiente público de
+  homologação.

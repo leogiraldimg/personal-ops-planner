@@ -10,8 +10,8 @@ import {
   themePath, themeScopeIds, unaccompaniedTickets, weeklyReport, ImportedTask,
 } from './domain/logic';
 import {
-  clearFileHandle, clearLegacyState, loadApiKey, loadFileHandle,
-  loadLegacyState, saveApiKey, saveFileHandle,
+  clearBusinessmapOAuth, clearFileHandle, clearLegacyState, loadBusinessmapOAuth,
+  loadFileHandle, loadLegacyState, saveBusinessmapOAuth, saveFileHandle,
 } from './infra/db';
 import {
   FILE_NAME, PlannerFile, PlannerFileHandle, describeFileError, fileAccessSupported,
@@ -574,7 +574,7 @@ function FileGate(props: {
               </>
             )}
             <p className="muted">Dica: guarde o arquivo numa pasta sincronizada ou com backup
-              (por exemplo, Documentos ou OneDrive). A chave do Businessmap nunca entra no arquivo.</p>
+              (por exemplo, Documentos ou OneDrive). As credenciais OAuth do Businessmap nunca entram no arquivo.</p>
           </>
         )}
       </section>
@@ -976,7 +976,9 @@ function Businessmap({ state, setState, say, editTask }: {
   state: AppState; setState: (fn: (s: AppState) => AppState) => void;
   say: (m: string) => void; editTask: (t: Task) => void;
 }) {
-  const [apiKey, setApiKey] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecretInput, setClientSecretInput] = useState('');
+  const [savedCredentials, setSavedCredentials] = useState<{ clientId: string; clientSecret: string } | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Ticket[]>([]);
   const [error, setError] = useState('');
@@ -988,13 +990,23 @@ function Businessmap({ state, setState, say, editTask }: {
   const divs = divergences(state);
   const unaccompanied = unaccompaniedTickets(state);
 
-  useEffect(() => { void loadApiKey().then((k) => setApiKey(k ?? '')); }, []);
+  useEffect(() => {
+    void loadBusinessmapOAuth().then((credentials) => {
+      if (!credentials) return;
+      setClientId(credentials.clientId);
+      setSavedCredentials(credentials);
+      setClientSecretInput('');
+    }).catch(() => undefined);
+  }, []);
   const mergeTickets = (tickets: Ticket[]) => setState((s) => {
     const map = new Map(s.tickets.map((t) => [t.id, t]));
     for (const t of tickets) map.set(t.id, t);
     return { ...s, tickets: [...map.values()] };
   });
-  const cfg = () => ({ subdomain, apiKey });
+  const clientSecret = clientSecretInput
+    || (savedCredentials?.clientId === clientId.trim() ? savedCredentials.clientSecret : '');
+  const hasOAuthCredentials = Boolean(subdomain.trim() && clientId.trim() && clientSecret);
+  const cfg = () => ({ subdomain, clientId: clientId.trim(), clientSecret });
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setError('');
     try { await fn(); } catch (e) {
@@ -1052,16 +1064,37 @@ function Businessmap({ state, setState, say, editTask }: {
             <input placeholder="ex.: minha-empresa" value={subdomain}
               onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, businessmapSubdomain: e.target.value } }))} />
           </label>
-          <label>Chave de API (mascarada, só neste navegador)
-            <input type="password" autoComplete="off" placeholder="••••••••" value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)} />
+          <label>Client ID OAuth
+            <input autoComplete="username" placeholder="Client ID" value={clientId}
+              onChange={(e) => setClientId(e.target.value)} />
+          </label>
+          <label>Client Secret OAuth (mascarado, só neste navegador)
+            <input type="password" autoComplete="current-password"
+              placeholder={savedCredentials?.clientId === clientId.trim() && savedCredentials
+                ? '•••••••• (salvo)' : '••••••••'}
+              value={clientSecretInput}
+              onChange={(e) => setClientSecretInput(e.target.value)} />
           </label>
         </div>
         <div className="actions">
-          <button className="btn" onClick={() => void saveApiKey(apiKey).then(() => say('Chave salva localmente (fora do backup).'))}>Salvar chave localmente</button>
-          <button className="btn danger" onClick={() => { setApiKey(''); void saveApiKey(''); say('Chave removida.'); }}>Remover chave</button>
+          <button className="btn" disabled={!clientId.trim() || !clientSecret}
+            onClick={() => void saveBusinessmapOAuth({ clientId: clientId.trim(), clientSecret })
+              .then(() => {
+                setSavedCredentials({ clientId: clientId.trim(), clientSecret });
+                setClientSecretInput('');
+                say('Credenciais OAuth salvas localmente (fora do SQLite e dos backups).');
+              })
+              .catch(() => setError('Não foi possível salvar as credenciais OAuth neste navegador.'))}>
+            Salvar credenciais localmente</button>
+          <button className="btn danger" onClick={() => {
+            setClientId(''); setClientSecretInput(''); setSavedCredentials(null);
+            void clearBusinessmapOAuth(); say('Credenciais OAuth removidas.');
+          }}>Remover credenciais</button>
         </div>
-        <p className="muted">A chave nunca entra no backup, no build ou no repositório. Se o navegador corporativo bloquear
+        <p className="muted">Crie as credenciais no Businessmap em <b>My Account → API → OAuth credentials</b>.
+          Client ID e Client Secret ficam somente no IndexedDB deste navegador, fora do SQLite, dos backups, do build
+          e do repositório; o access token fica apenas em memória e é renovado automaticamente.
+          Não cadastre um Client Secret real no ambiente público de homologação. Se o navegador corporativo bloquear
           a chamada direta (CORS/política), use o vínculo manual abaixo e avalie um transporte aprovado (ex.: Power Automate).</p>
       </section>
 
@@ -1076,9 +1109,9 @@ function Businessmap({ state, setState, say, editTask }: {
         }}>
           <input style={{ maxWidth: 420 }} placeholder="Título ou ID do ticket" value={query}
             onChange={(e) => setQuery(e.target.value)} aria-label="Buscar ticket" />
-          <button className="btn" disabled={busy || !subdomain || !apiKey} type="submit">
+          <button className="btn" disabled={busy || !hasOAuthCredentials} type="submit">
             {busy ? 'Buscando…' : 'Buscar (somente leitura)'}</button>
-          <button className="btn secondary" type="button" disabled={busy || !subdomain || !apiKey || state.tickets.length === 0}
+          <button className="btn secondary" type="button" disabled={busy || !hasOAuthCredentials || state.tickets.length === 0}
             onClick={() => void run(async () => {
               const updated: Ticket[] = [];
               for (const t of state.tickets.filter((x) => !x.manual)) updated.push(await fetchTicket(cfg(), t.id));
@@ -1226,10 +1259,10 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
           </label>
         </div>
         <p className="muted">O arquivo é um banco SQLite relacional comum: pode ser inspecionado
-          com qualquer ferramenta SQLite. A chave do Businessmap nunca entra nele.</p>
+          com qualquer ferramenta SQLite. As credenciais OAuth do Businessmap nunca entram nele.</p>
       </section>
 
-      <section className="card"><h2>Backup (JSON, sem chave de API)</h2>
+      <section className="card"><h2>Backup (JSON, sem credenciais OAuth)</h2>
         <div className="actions">
           <button className="btn" onClick={() => download(`personal-ops-planner-backup-${todayStr()}.json`, exportBackup(state))}>
             Exportar backup</button>
@@ -1244,7 +1277,7 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
             }} />
           </label>
         </div>
-        <p className="muted">Importar substitui os dados locais atuais. A chave do Businessmap nunca é exportada nem restaurada.</p>
+        <p className="muted">Importar substitui os dados locais atuais. As credenciais OAuth do Businessmap nunca são exportadas nem restauradas.</p>
       </section>
 
       <section className="card"><h2>Importar do Microsoft To Do</h2>

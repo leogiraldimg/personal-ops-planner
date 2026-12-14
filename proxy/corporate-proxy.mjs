@@ -54,6 +54,125 @@ function isNoProxyMatch(env, targetUrl) {
   });
 }
 
+const MAX_PROXY_URL_LENGTH = 2048;
+const MAX_NO_PROXY_LENGTH = 4096;
+const MAX_PROXY_HEADER_LENGTH = 8192;
+
+function proxyConfigError() {
+  const error = new Error('Configuração de proxy corporativo inválida.');
+  error.code = 'BUSINESSMAP_PROXY_CONFIG_INVALID';
+  return error;
+}
+
+/** Valida uma URL de proxy (http/https, sem caminho/query) sem ecoar credenciais. */
+function validateProxyUrl(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) return '';
+  if (value.length > MAX_PROXY_URL_LENGTH || /[\s\u0000-\u001f\u007f]/.test(value)) {
+    throw proxyConfigError();
+  }
+  let proxyUrl;
+  try {
+    proxyUrl = new URL(value.includes('://') ? value : `http://${value}`);
+  } catch {
+    throw proxyConfigError();
+  }
+  if (!['http:', 'https:'].includes(proxyUrl.protocol)
+    || !proxyUrl.hostname
+    || (proxyUrl.pathname && proxyUrl.pathname !== '/')
+    || proxyUrl.search
+    || proxyUrl.hash) {
+    throw proxyConfigError();
+  }
+  return proxyUrl.toString();
+}
+
+const NO_PROXY_ENTRY_RE = /^(\*|\.?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
+
+function validateNoProxy(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) return '';
+  if (value.length > MAX_NO_PROXY_LENGTH) throw proxyConfigError();
+  const entries = value.split(/[\s,]+/).filter(Boolean);
+  for (const entry of entries) {
+    const candidate = entry.replace(/^https?:\/\//i, '').split('/')[0].split('@').pop();
+    if (!NO_PROXY_ENTRY_RE.test(candidate)) throw proxyConfigError();
+    const port = candidate.match(/:(\d{1,5})$/)?.[1];
+    if (port && Number(port) > 65535) throw proxyConfigError();
+  }
+  return entries.join(',');
+}
+
+/**
+ * Decodifica a configuração de proxy vinda da UI local (header base64url).
+ * Somente o middleware Vite deve chamar isto; o worker Cloudflare rejeita o
+ * header antes. Nunca registra o conteúdo (pode conter senha de proxy).
+ */
+function decodeCorporateProxyHeader(value) {
+  if (typeof value !== 'string' || !value || value.length > MAX_PROXY_HEADER_LENGTH
+    || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw proxyConfigError();
+  }
+  let parsed;
+  try {
+    const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    parsed = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+  } catch {
+    throw proxyConfigError();
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw proxyConfigError();
+  }
+  const allowed = new Set(['httpProxy', 'httpsProxy', 'noProxy']);
+  if (Object.keys(parsed).some((key) => !allowed.has(key))) throw proxyConfigError();
+  for (const key of allowed) {
+    if (parsed[key] !== undefined && typeof parsed[key] !== 'string') {
+      throw proxyConfigError();
+    }
+  }
+  const config = {
+    httpProxy: validateProxyUrl(parsed.httpProxy ?? ''),
+    httpsProxy: validateProxyUrl(parsed.httpsProxy ?? ''),
+    noProxy: validateNoProxy(parsed.noProxy ?? ''),
+  };
+  if (!config.httpProxy && !config.httpsProxy && !config.noProxy) {
+    throw proxyConfigError();
+  }
+  return config;
+}
+
+const PROXY_ENV_NAMES = [
+  'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy',
+];
+
+/**
+ * Ambiente efetivo: configuração salva na UI (quando presente) prevalece
+ * sobre as variáveis de ambiente para HTTP/HTTPS/NO_PROXY; CA e
+ * BUSINESSMAP_TLS_VERIFY continuam vindo do processo local.
+ */
+function effectiveProxyEnv(env, uiConfig) {
+  if (!uiConfig) return { ...(env ?? {}) };
+  const effective = { ...(env ?? {}) };
+  for (const name of PROXY_ENV_NAMES) delete effective[name];
+  if (uiConfig.httpProxy) effective.HTTP_PROXY = uiConfig.httpProxy;
+  if (uiConfig.httpsProxy) effective.HTTPS_PROXY = uiConfig.httpsProxy;
+  if (uiConfig.noProxy) effective.NO_PROXY = uiConfig.noProxy;
+  return effective;
+}
+
+/** Origem efetiva do proxy para diagnóstico/UI: ui, env, no-proxy-* ou direct. */
+function effectiveProxySource(env, uiConfig, targetUrl) {
+  const effective = effectiveProxyEnv(env, uiConfig);
+  const source = uiConfig ? 'ui' : 'env';
+  const hasProxy = Boolean(firstEnvValue(effective, [
+    'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy',
+  ]));
+  if (hasProxy && isNoProxyMatch(effective, targetUrl)) return `no-proxy-${source}`;
+  if (selectCorporateProxy(effective, targetUrl)) return source;
+  return 'direct';
+}
+
 /**
  * Seleciona o proxy corporativo para uma URL, ou '' para conexão direta.
  * Para alvo HTTPS prefere HTTPS_PROXY e aceita HTTP_PROXY como fallback
@@ -68,20 +187,7 @@ function selectCorporateProxy(env, targetUrl) {
     : ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy'];
   const raw = firstEnvValue(env, names);
   if (!raw) return '';
-  let proxyUrl;
-  try {
-    proxyUrl = new URL(raw.includes('://') ? raw : `http://${raw}`);
-  } catch {
-    const error = new Error('Configuração de proxy corporativo inválida.');
-    error.code = 'BUSINESSMAP_PROXY_CONFIG_INVALID';
-    throw error;
-  }
-  if (!['http:', 'https:'].includes(proxyUrl.protocol) || !proxyUrl.hostname) {
-    const error = new Error('Configuração de proxy corporativo inválida.');
-    error.code = 'BUSINESSMAP_PROXY_CONFIG_INVALID';
-    throw error;
-  }
-  return proxyUrl.toString();
+  return validateProxyUrl(raw);
 }
 
 /**
@@ -123,7 +229,13 @@ function corporateCa(env) {
 }
 
 function agentFor(proxyUrl, ca, tlsVerifyDisabled = false) {
-  const key = `${proxyUrl}\n${ca ? 'ca' : 'default'}\n${tlsVerifyDisabled ? 'verify-false' : 'verify'}`;
+  let caKey = 'default';
+  if (ca) {
+    let hash = 0;
+    for (let i = 0; i < ca.length; i += 1) hash = ((hash * 31) + ca.charCodeAt(i)) >>> 0;
+    caKey = `ca-${ca.length}-${hash}`;
+  }
+  const key = `${proxyUrl}\n${caKey}\n${tlsVerifyDisabled ? 'verify-false' : 'verify'}`;
   let agent = agentsByKey.get(key);
   if (!agent) {
     const tls = {
@@ -163,9 +275,24 @@ function createCorporateFetch(env = process.env, options = {}) {
   };
 }
 
+/**
+ * Fetch por requisição com a configuração da UI local (se houver) prevalecendo
+ * sobre o ambiente. Dispatcher é resolvido a cada chamada; agentes undici são
+ * cacheados por proxy/CA/verify dentro do processo.
+ */
+function createCorporateFetchForConfig(env = process.env, uiConfig = null, options = {}) {
+  return createCorporateFetch(effectiveProxyEnv(env, uiConfig), options);
+}
+
 export {
   createCorporateFetch,
+  createCorporateFetchForConfig,
+  decodeCorporateProxyHeader,
+  effectiveProxyEnv,
+  effectiveProxySource,
   isBusinessmapTlsVerifyDisabled,
   isNoProxyMatch,
   selectCorporateProxy,
+  validateNoProxy,
+  validateProxyUrl,
 };

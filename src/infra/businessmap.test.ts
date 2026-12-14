@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BusinessmapClient } from './businessmap';
+import { BusinessmapClient, businessmapProxyBase, normalizeBusinessmapSubdomain } from './businessmap';
 
 const cfg = {
   subdomain: 'minha-empresa',
@@ -27,7 +27,7 @@ describe('Businessmap OAuth client credentials', () => {
 
     expect(fetchFn).toHaveBeenCalledTimes(2);
     const [tokenUrl, tokenInit] = fetchFn.mock.calls[0]!;
-    expect(tokenUrl).toBe('https://minha-empresa.kanbanize.com/oauth/token');
+    expect(tokenUrl).toBe('/api/businessmap/minha-empresa/oauth/token');
     expect(tokenInit?.method).toBe('POST');
     expect(tokenInit?.body).toBe('grant_type=client_credentials');
     const tokenHeaders = tokenInit?.headers as Record<string, string>;
@@ -41,7 +41,7 @@ describe('Businessmap OAuth client credentials', () => {
     expect(new URLSearchParams(`v=${encodedSecret}`).get('v')).toBe(cfg.clientSecret);
 
     const [dataUrl, dataInit] = fetchFn.mock.calls[1]!;
-    expect(dataUrl).toBe('https://minha-empresa.kanbanize.com/api/v2/cards?per_page=200');
+    expect(dataUrl).toBe('/api/businessmap/minha-empresa/api/v2/cards?per_page=200');
     expect(dataInit?.method).toBe('GET');
     expect(dataInit?.headers).toEqual({
       Authorization: 'Bearer token-1',
@@ -136,5 +136,53 @@ describe('Businessmap OAuth client credentials', () => {
     expect(error.message).toMatch(/credenciais OAuth/);
     expect(error.message).not.toContain(cfg.clientSecret);
     expect(error.message).not.toContain(cfg.clientId);
+  });
+});
+
+
+describe('proxy same-origin e normalização', () => {
+  it('normaliza URL completa .businessmap.io e .kanbanize.com com caminho', () => {
+    expect(normalizeBusinessmapSubdomain('https://Minha-Empresa.businessmap.io/ctrl_board/1')).toBe('minha-empresa');
+    expect(normalizeBusinessmapSubdomain('minha-empresa.kanbanize.com/openapi?x=1')).toBe('minha-empresa');
+    expect(businessmapProxyBase('https://minha-empresa.businessmap.io/board', 'https:'))
+      .toBe('/api/businessmap/minha-empresa');
+  });
+
+  it('em file:// explica a limitação de CORS sem chamar a rede', async () => {
+    const fetchFn = vi.fn(async () => jsonResponse({}));
+    const client = new BusinessmapClient(cfg, {
+      fetchFn: fetchFn as typeof fetch,
+      protocol: 'file:',
+    });
+    await expect(client.getJson('/cards')).rejects.toThrow(/file:\/\/.*CORS/s);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('distingue falha de rede ao obter token da falha ao consultar tickets', async () => {
+    const tokenClient = new BusinessmapClient(cfg, {
+      fetchFn: vi.fn(async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch,
+    });
+    await expect(tokenClient.getJson('/cards')).rejects.toThrow(/obter o token OAuth/);
+
+    const dataClient = new BusinessmapClient(cfg, {
+      fetchFn: vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('/oauth/token')) {
+          return jsonResponse({ access_token: 'token-1', expires_in: 3600 });
+        }
+        throw new TypeError('Failed to fetch');
+      }) as typeof fetch,
+    });
+    await expect(dataClient.getJson('/cards')).rejects.toThrow(/consultar os tickets/);
+  });
+
+  it('proxy indisponível (404 sem código) tem diagnóstico próprio', async () => {
+    const client = new BusinessmapClient(cfg, {
+      fetchFn: vi.fn(async (input: RequestInfo | URL) => (
+        String(input).endsWith('/oauth/token')
+          ? jsonResponse({ access_token: 'token-1', expires_in: 3600 })
+          : new Response('not found', { status: 404 })
+      )) as typeof fetch,
+    });
+    await expect(client.getJson('/cards')).rejects.toThrow(/Proxy Businessmap indisponível/);
   });
 });

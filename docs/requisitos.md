@@ -62,6 +62,7 @@
 - Listar tickets sem acompanhamento local e cobertura do backlog por tema/subtema.
 - Nunca criar, mover, comentar ou alterar tickets no Businessmap.
 - Autenticação OAuth 2.0 client credentials com Client ID e Client Secret configurados localmente pelo usuário, secret mascarado e fora do SQLite, backups e repositório; access token somente em memória, com renovação automática.
+- Chamadas via proxy same-origin restrito (`/api/businessmap/{subdomain}/...`), pois o Businessmap bloqueia CORS direto do navegador; proxy no Vite dev/preview e no `_worker.js` da homologação Pages, com allowlist de método/caminho/subdomínio e rejeição cross-site, sem armazenar credenciais/token. Em `file://` a integração não funciona e o vínculo manual permanece.
 
 ## Relatórios e dados
 
@@ -78,7 +79,7 @@
 - Integração direta com Outlook ou Teams.
 - Uso multiusuário ou atualização compartilhada pelo time.
 - Escrita no Businessmap.
-- Backend, sincronização entre dispositivos e banco remoto.
+- Backend de dados, sincronização entre dispositivos e banco remoto (o proxy same-origin restrito do Businessmap é a única peça de servidor).
 
 ## UX/UI e acessibilidade
 

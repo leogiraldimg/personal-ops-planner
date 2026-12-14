@@ -162,7 +162,7 @@ describe('proxy same-origin e normalização', () => {
     const tokenClient = new BusinessmapClient(cfg, {
       fetchFn: vi.fn(async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch,
     });
-    await expect(tokenClient.getJson('/cards')).rejects.toThrow(/obter o token OAuth/);
+    await expect(tokenClient.getJson('/cards')).rejects.toThrow(/obter o token OAuth.*LOCAL_PROXY_UNREACHABLE/s);
 
     const dataClient = new BusinessmapClient(cfg, {
       fetchFn: vi.fn(async (input: RequestInfo | URL) => {
@@ -173,6 +173,37 @@ describe('proxy same-origin e normalização', () => {
       }) as typeof fetch,
     });
     await expect(dataClient.getJson('/cards')).rejects.toThrow(/consultar os tickets/);
+  });
+
+  it('502 com causa DNS/certificado/timeout orienta sem vazar secret', async () => {
+    const cases = [
+      ['ENOTFOUND', /causa ENOTFOUND.*DNS/s],
+      ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', /NODE_EXTRA_CA_CERTS.*verify=false/s],
+      ['UPSTREAM_TIMEOUT', /causa UPSTREAM_TIMEOUT.*proxy corporativo/s],
+      ['BUSINESSMAP_CA_CONFIG_INVALID', /BUSINESSMAP_CA_CERT_PATH.*PEM/s],
+    ] as const;
+    for (const [cause, pattern] of cases) {
+      const client = new BusinessmapClient(cfg, {
+        fetchFn: vi.fn(async () => jsonResponse({
+          error: 'businessmap_proxy_upstream_unavailable',
+          cause,
+        }, 502)) as typeof fetch,
+      });
+      const error = await client.getJson('/cards').catch((e: unknown) => e) as Error;
+      expect(error.message).toMatch(/obter o token OAuth/);
+      expect(error.message).toMatch(pattern);
+      expect(error.message).not.toContain(cfg.clientSecret);
+    }
+  });
+
+  it('redirect do proxy tem diagnóstico próprio', async () => {
+    const client = new BusinessmapClient(cfg, {
+      fetchFn: vi.fn(async () => jsonResponse({
+        error: 'businessmap_proxy_upstream_redirect',
+        cause: 'HTTP_302',
+      }, 502)) as typeof fetch,
+    });
+    await expect(client.getJson('/cards')).rejects.toThrow(/redirecionou.*HTTP_302/s);
   });
 
   it('proxy indisponível (404 sem código) tem diagnóstico próprio', async () => {

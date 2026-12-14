@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type Health = 'verde' | 'amarelo' | 'vermelho';
 export type TaskType = 'propria' | 'delegada' | 'monitoramento' | 'decisao' | 'follow-up';
@@ -56,16 +56,28 @@ export interface Ticket {
   owner: string; dueDate: string; url: string;
   lastSyncedAt: string | null; manual: boolean;
 }
+export interface TicketComment {
+  id: string; ticketId: string; body: string;
+  createdAt: string; updatedAt: string;
+}
+export interface TicketAttachment {
+  id: string; ticketId: string; commentId: string | null;
+  name: string; mimeType: string; size: number;
+  /** Conteúdo em base64 no estado/JSON; no SQLite é gravado como BLOB. */
+  dataBase64: string; createdAt: string;
+}
 export interface Settings {
   wipLimit: number; staleDays: number; businessmapSubdomain: string;
 }
 export interface AppState {
   schemaVersion: number;
   themes: Theme[]; people: Person[]; tasks: Task[]; tickets: Ticket[];
+  ticketComments: TicketComment[]; ticketAttachments: TicketAttachment[];
   settings: Settings;
 }
 export const emptyState = (): AppState => ({
   schemaVersion: SCHEMA_VERSION, themes: [], people: [], tasks: [], tickets: [],
+  ticketComments: [], ticketAttachments: [],
   settings: { wipLimit: 5, staleDays: 7, businessmapSubdomain: '' },
 });
 export const uid = () =>

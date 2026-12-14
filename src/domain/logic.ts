@@ -1,5 +1,6 @@
 import {
-  AppState, SCHEMA_VERSION, Status, Task, Theme, Ticket, emptyState,
+  AppState, SCHEMA_VERSION, Status, Task, Theme, Ticket, TicketAttachment,
+  TicketComment, emptyState,
   statusLabel, todayStr, uid, nowIso,
 } from './types';
 
@@ -32,7 +33,13 @@ export function filterTasks(s: AppState, f: Filters): Task[] {
   const q = f.query.trim().toLowerCase();
   const scope = f.themeId && f.themeId !== 'sem-tema' ? themeScopeIds(s, f.themeId) : null;
   return s.tasks.filter((t) => {
-    if (q && !`${t.title} ${t.description} ${t.nextStep} ${t.notes}`.toLowerCase().includes(q)) return false;
+    if (q) {
+      const localTicketText = [
+        ...s.ticketComments.filter((c) => t.ticketIds.includes(c.ticketId)).map((c) => c.body),
+        ...s.ticketAttachments.filter((a) => t.ticketIds.includes(a.ticketId)).map((a) => a.name),
+      ].join(' ');
+      if (!`${t.title} ${t.description} ${t.nextStep} ${t.notes} ${localTicketText}`.toLowerCase().includes(q)) return false;
+    }
     if (f.themeId === 'sem-tema' && t.themeId) return false;
     if (scope && (!t.themeId || !scope.includes(t.themeId))) return false;
     if (f.personId && t.ownerId !== f.personId && !t.stakeholderIds.includes(f.personId)) return false;
@@ -201,12 +208,93 @@ export function applyStatusChange(s: AppState, taskId: string, status: Status): 
   return { ...s, tasks };
 }
 
+
+/* ---------- Comentários e anexos LOCAIS por ticket (nunca enviados ao Businessmap) ---------- */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const commentsForTicket = (s: AppState, ticketId: string): TicketComment[] =>
+  s.ticketComments.filter((c) => c.ticketId === ticketId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+export const attachmentsForTicket = (s: AppState, ticketId: string): TicketAttachment[] =>
+  s.ticketAttachments.filter((a) => a.ticketId === ticketId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+export const directAttachmentsForTicket = (s: AppState, ticketId: string) =>
+  attachmentsForTicket(s, ticketId).filter((a) => !a.commentId);
+export const attachmentsForComment = (s: AppState, commentId: string) =>
+  s.ticketAttachments.filter((a) => a.commentId === commentId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+export const ticketLocalCounts = (s: AppState, ticketId: string) => ({
+  comments: s.ticketComments.filter((c) => c.ticketId === ticketId).length,
+  attachments: s.ticketAttachments.filter((a) => a.ticketId === ticketId).length,
+  bytes: s.ticketAttachments.filter((a) => a.ticketId === ticketId)
+    .reduce((sum, a) => sum + a.size, 0),
+});
+export const totalAttachmentBytes = (s: AppState) =>
+  s.ticketAttachments.reduce((sum, a) => sum + a.size, 0);
+export function validateAttachmentSize(name: string, size: number): void {
+  if (!Number.isFinite(size) || size < 0) throw new Error(`Anexo inválido: ${name || 'arquivo'}.`);
+  if (size > MAX_ATTACHMENT_BYTES) {
+    throw new Error(`“${name || 'Arquivo'}” tem ${formatBytes(size)} e excede o limite de ${formatBytes(MAX_ATTACHMENT_BYTES)} por arquivo.`);
+  }
+}
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let unit = units[0]!;
+  for (let i = 1; i < units.length && value >= 1024; i++) { value /= 1024; unit = units[i]!; }
+  return `${value.toLocaleString('pt-BR', { maximumFractionDigits: value >= 10 ? 1 : 2 })} ${unit}`;
+}
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+export function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+export const base64ByteLength = (base64: string): number => {
+  const clean = base64.replace(/\s/g, '');
+  if (!clean) return 0;
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor(clean.length * 3 / 4) - padding);
+};
+export function makeTicketAttachment(input: {
+  ticketId: string; commentId?: string | null; name: string; mimeType: string; bytes: Uint8Array;
+}): TicketAttachment {
+  validateAttachmentSize(input.name, input.bytes.length);
+  return {
+    id: uid(), ticketId: input.ticketId, commentId: input.commentId ?? null,
+    name: input.name || 'arquivo', mimeType: input.mimeType || 'application/octet-stream',
+    size: input.bytes.length, dataBase64: bytesToBase64(input.bytes), createdAt: nowIso(),
+  };
+}
+/** Excluir comentário exclui seus anexos; anexos diretos do ticket permanecem. */
+export function deleteTicketComment(s: AppState, commentId: string): AppState {
+  return {
+    ...s,
+    ticketComments: s.ticketComments.filter((c) => c.id !== commentId),
+    ticketAttachments: s.ticketAttachments.filter((a) => a.commentId !== commentId),
+  };
+}
+/** Atualiza retratos oficiais sem tocar comentários/anexos locais. */
+export function mergeTicketSnapshots(s: AppState, tickets: Ticket[]): AppState {
+  const map = new Map(s.tickets.map((t) => [t.id, t]));
+  for (const t of tickets) map.set(t.id, t);
+  return { ...s, tickets: [...map.values()] };
+}
+
 /* ---------- Backup: export/import com migração. Nunca inclui credenciais OAuth. ---------- */
 export function exportBackup(s: AppState): string {
-  const { themes, people, tasks, tickets, settings } = s;
+  const { themes, people, tasks, tickets, ticketComments, ticketAttachments, settings } = s;
   return JSON.stringify({
     app: 'personal-ops-planner', schemaVersion: SCHEMA_VERSION,
-    exportedAt: nowIso(), themes, people, tasks, tickets, settings,
+    exportedAt: nowIso(), themes, people, tasks, tickets, ticketComments, ticketAttachments, settings,
   }, null, 2);
 }
 export function migrateState(raw: unknown): AppState {
@@ -246,8 +334,30 @@ export function migrateState(raw: unknown): AppState {
     column: tk.column ?? '', owner: tk.owner ?? '', dueDate: tk.dueDate ?? '',
     url: tk.url ?? '', lastSyncedAt: tk.lastSyncedAt ?? null, manual: !!tk.manual,
   })).filter((tk) => tk.id);
+  const ticketIds = new Set(tickets.map((t) => t.id));
+  const ticketComments = arr<Partial<TicketComment>>(r.ticketComments).map((c) => ({
+    id: String(c.id ?? uid()), ticketId: String(c.ticketId ?? ''),
+    body: String(c.body ?? ''), createdAt: String(c.createdAt ?? nowIso()),
+    updatedAt: String(c.updatedAt ?? c.createdAt ?? nowIso()),
+  })).filter((c) => c.ticketId && ticketIds.has(c.ticketId));
+  const commentIds = new Set(ticketComments.map((c) => c.id));
+  const commentTicket = new Map(ticketComments.map((c) => [c.id, c.ticketId]));
+  const ticketAttachments = arr<Partial<TicketAttachment>>(r.ticketAttachments).map((a) => {
+    const dataBase64 = String(a.dataBase64 ?? '');
+    const commentId = a.commentId && commentIds.has(String(a.commentId)) ? String(a.commentId) : null;
+    return {
+      id: String(a.id ?? uid()),
+      ticketId: commentId ? commentTicket.get(commentId)! : String(a.ticketId ?? ''),
+      commentId,
+      name: String(a.name ?? 'arquivo'),
+      mimeType: String(a.mimeType ?? 'application/octet-stream'),
+      size: base64ByteLength(dataBase64),
+      dataBase64,
+      createdAt: String(a.createdAt ?? nowIso()),
+    };
+  }).filter((a) => a.ticketId && ticketIds.has(a.ticketId));
   const settings = { ...base.settings, ...((r.settings as object) ?? {}) };
-  return { schemaVersion: SCHEMA_VERSION, themes, people, tasks, tickets, settings };
+  return { schemaVersion: SCHEMA_VERSION, themes, people, tasks, tickets, ticketComments, ticketAttachments, settings };
 }
 export function importBackup(text: string): AppState {
   let parsed: unknown;

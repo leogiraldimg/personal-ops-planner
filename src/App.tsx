@@ -1010,7 +1010,7 @@ function Businessmap({ state, setState, say, editTask }: {
   const run = async (fn: () => Promise<void>) => {
     setBusy(true); setError('');
     try { await fn(); } catch (e) {
-      setError(e instanceof Error ? e.message : 'Falha ao consultar o Businessmap. Verifique rede, CORS e permissões.');
+      setError(e instanceof Error ? e.message : 'Falha ao consultar o Businessmap. Verifique proxy, rede e permissões.');
     } finally { setBusy(false); }
   };
   const linkToTask = (ticket: Ticket, taskId: string) => {
@@ -1061,7 +1061,7 @@ function Businessmap({ state, setState, say, editTask }: {
       <section className="card"><h2>Configuração local</h2>
         <div className="form">
           <label>Subdomínio Businessmap
-            <input placeholder="ex.: minha-empresa" value={subdomain}
+            <input placeholder="ex.: minha-empresa ou URL da conta" value={subdomain}
               onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, businessmapSubdomain: e.target.value } }))} />
           </label>
           <label>Client ID OAuth
@@ -1094,8 +1094,9 @@ function Businessmap({ state, setState, say, editTask }: {
         <p className="muted">Crie as credenciais no Businessmap em <b>My Account → API → OAuth credentials</b>.
           Client ID e Client Secret ficam somente no IndexedDB deste navegador, fora do SQLite, dos backups, do build
           e do repositório; o access token fica apenas em memória e é renovado automaticamente.
-          Não cadastre um Client Secret real no ambiente público de homologação. Se o navegador corporativo bloquear
-          a chamada direta (CORS/política), use o vínculo manual abaixo e avalie um transporte aprovado (ex.: Power Automate).</p>
+          Não cadastre um Client Secret real no ambiente público de homologação. A consulta passa por um proxy
+          same-origin restrito (dev/preview local ou homologação), porque o Businessmap bloqueia chamadas diretas
+          do navegador por CORS; abrindo o HTML único via file:// a integração não funciona e resta o vínculo manual.</p>
       </section>
 
       <section className="card"><h2>Buscar tickets</h2>

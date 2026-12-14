@@ -18,6 +18,8 @@ type FetchFn = typeof fetch;
 export interface BusinessmapClientOptions {
   fetchFn?: FetchFn;
   now?: () => number;
+  /** Protocolo da página; injetável para testes. Padrão: location.protocol. */
+  protocol?: string;
 }
 
 interface CachedToken {
@@ -27,12 +29,44 @@ interface CachedToken {
 
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
-export const normalizeBusinessmapSubdomain = (subdomain: string): string =>
-  subdomain.trim().replace(/^https?:\/\//, '').replace(/\.kanbanize\.com.*$/, '').replace(/\/$/, '');
+/**
+ * Aceita só o subdomínio ou uma URL completa
+ * (https://minha-empresa.businessmap.io/qualquer/caminho).
+ */
+export const normalizeBusinessmapSubdomain = (input: string): string => {
+  const host = input.trim().toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#]/)[0]!
+    .split('@').pop()!
+    .split(':')[0]!;
+  for (const suffix of ['.businessmap.io', '.kanbanize.com']) {
+    if (host.endsWith(suffix)) return host.slice(0, -suffix.length);
+  }
+  return host;
+};
 
-const hostUrl = (subdomain: string) =>
-  `https://${normalizeBusinessmapSubdomain(subdomain)}.kanbanize.com`;
-const baseUrl = (subdomain: string) => `${hostUrl(subdomain)}/api/v2`;
+const SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Base same-origin do proxy. O Businessmap não autoriza CORS para a origem do
+ * planner, então o navegador nunca chama kanbanize.com diretamente: em
+ * http/https usa /api/businessmap/{subdomain}/... (middleware do Vite em
+ * dev/preview e _worker.js no Cloudflare Pages). Em file:// não há proxy.
+ */
+export function businessmapProxyBase(subdomain: string, protocol?: string): string {
+  const normalized = normalizeBusinessmapSubdomain(subdomain);
+  if (!SUBDOMAIN_RE.test(normalized)) {
+    throw new Error('Subdomínio Businessmap inválido. Informe só o subdomínio (ex.: minha-empresa) ou a URL da conta.');
+  }
+  const effectiveProtocol = protocol
+    ?? (typeof location !== 'undefined' ? location.protocol : 'http:');
+  if (effectiveProtocol === 'file:') {
+    throw new Error(
+      'A integração Businessmap não funciona abrindo o HTML único via file://, porque o Businessmap bloqueia chamadas diretas do navegador (CORS) e não há proxy local. Rode com npm run dev/preview ou use a homologação; o vínculo manual continua disponível.',
+    );
+  }
+  return `/api/businessmap/${encodeURIComponent(normalized)}`;
+}
 
 function basicAuthorization(clientId: string, clientSecret: string): string {
   // RFC 6749 Appendix B: cada parte é form-urlencoded antes do Basic.
@@ -43,9 +77,22 @@ function basicAuthorization(clientId: string, clientSecret: string): string {
   return `Basic ${btoa(binary)}`;
 }
 
-const networkError = () => new Error(
-  'Não foi possível conectar ao Businessmap. Confira o subdomínio, a rede e possíveis bloqueios de CORS/política do navegador.',
+type Stage = 'token' | 'dados';
+const stageLabel = (stage: Stage) => (stage === 'token' ? 'obter o token OAuth' : 'consultar os tickets');
+const networkError = (stage: Stage) => new Error(
+  `Falha de rede/proxy ao ${stageLabel(stage)} no Businessmap. Confira se a aplicação está servida com o proxy same-origin (npm run dev/preview ou homologação atualizada), o subdomínio e a rede.`,
 );
+const safeErrorCode = (code: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : '');
+const proxyErrorMessage = (stage: Stage, status: number, code: string): string | null => {
+  if (!code.startsWith('businessmap_proxy_')) return null;
+  if (code === 'businessmap_proxy_upstream_unavailable') {
+    return `O proxy não conseguiu alcançar o Businessmap ao ${stageLabel(stage)} (502). Confira subdomínio e rede.`;
+  }
+  if (code === 'businessmap_proxy_cross_site_forbidden') {
+    return `O proxy recusou a chamada ao ${stageLabel(stage)} por origem cruzada (403). Abra o planner pela mesma origem do proxy.`;
+  }
+  return `O proxy Businessmap recusou a chamada ao ${stageLabel(stage)} (${status}, ${code}). Confira subdomínio e se o ambiente está atualizado com o proxy.`;
+};
 
 async function responseErrorCode(res: Response): Promise<string> {
   try {
@@ -61,6 +108,7 @@ export class BusinessmapClient {
   private tokenRequest: Promise<string> | null = null;
   private readonly fetchFn: FetchFn;
   private readonly now: () => number;
+  private readonly protocol?: string;
 
   constructor(
     private readonly cfg: BusinessmapConfig,
@@ -68,12 +116,14 @@ export class BusinessmapClient {
   ) {
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? Date.now;
+    this.protocol = options.protocol;
   }
 
   private async requestToken(): Promise<string> {
+    const base = businessmapProxyBase(this.cfg.subdomain, this.protocol);
     let res: Response;
     try {
-      res = await this.fetchFn(`${hostUrl(this.cfg.subdomain)}/oauth/token`, {
+      res = await this.fetchFn(`${base}/oauth/token`, {
         method: 'POST',
         headers: {
           Authorization: basicAuthorization(this.cfg.clientId, this.cfg.clientSecret),
@@ -83,18 +133,20 @@ export class BusinessmapClient {
         body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
       });
     } catch {
-      throw networkError();
+      throw networkError('token');
     }
 
     if (!res.ok) {
-      const code = await responseErrorCode(res);
+      const code = safeErrorCode(await responseErrorCode(res));
+      const proxyMessage = proxyErrorMessage('token', res.status, code);
+      if (proxyMessage) throw new Error(proxyMessage);
       if (res.status === 400 || res.status === 401 || code === 'invalid_client' || code === 'invalid_grant') {
-        throw new Error('Businessmap recusou as credenciais OAuth. Confira Client ID e Client Secret.');
+        throw new Error(`Businessmap recusou as credenciais OAuth ao obter o token (${res.status}${code ? `, ${code}` : ''}). Confira Client ID e Client Secret.`);
       }
       if (res.status === 403 || code === 'unauthorized_client' || code === 'access_denied') {
-        throw new Error('OAuth não autorizado no Businessmap. Confira se as credenciais OAuth estão ativas e se sua conta tem permissão de API.');
+        throw new Error(`OAuth não autorizado no Businessmap ao obter o token (${res.status}${code ? `, ${code}` : ''}). Confira se as credenciais OAuth estão ativas e se sua conta tem permissão de API.`);
       }
-      throw new Error(`Businessmap respondeu ${res.status} ao solicitar o token OAuth.`);
+      throw new Error(`Businessmap respondeu ${res.status}${code ? ` (${code})` : ''} ao obter o token OAuth.`);
     }
 
     let data: Record<string, unknown>;
@@ -126,27 +178,34 @@ export class BusinessmapClient {
   async getJson(path: string): Promise<unknown> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const accessToken = await this.getToken(attempt > 0);
+      const base = businessmapProxyBase(this.cfg.subdomain, this.protocol);
       let res: Response;
       try {
-        res = await this.fetchFn(`${baseUrl(this.cfg.subdomain)}${path}`, {
+        res = await this.fetchFn(`${base}/api/v2${path}`, {
           method: 'GET',
           headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
         });
       } catch {
-        throw networkError();
+        throw networkError('dados');
       }
       if (res.status === 401 && attempt === 0) {
         if (this.cachedToken?.accessToken === accessToken) this.cachedToken = null;
         continue;
       }
       if (!res.ok) {
+        const code = safeErrorCode(await responseErrorCode(res));
+        const proxyMessage = proxyErrorMessage('dados', res.status, code);
+        if (proxyMessage) throw new Error(proxyMessage);
+        if ((res.status === 404 || res.status === 405) && !code) {
+          throw new Error(`Proxy Businessmap indisponível neste ambiente ao consultar os tickets (${res.status}). Atualize a homologação/dev para a versão com proxy same-origin.`);
+        }
         if (res.status === 401) {
           throw new Error('Businessmap recusou o token OAuth (401). Confira as credenciais OAuth e tente novamente.');
         }
         if (res.status === 403) {
-          throw new Error('Businessmap negou acesso (403). Confira se OAuth/API estão habilitados e se sua conta tem permissão.');
+          throw new Error(`Businessmap negou acesso ao consultar os tickets (403${code ? `, ${code}` : ''}). Confira se OAuth/API estão habilitados e se sua conta tem permissão.`);
         }
-        throw new Error(`Businessmap respondeu ${res.status} em ${path}.`);
+        throw new Error(`Businessmap respondeu ${res.status}${code ? ` (${code})` : ''} ao consultar os tickets (${path}).`);
       }
       return res.json() as Promise<unknown>;
     }

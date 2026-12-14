@@ -127,7 +127,42 @@ uma única renovação e repetição da consulta.
 
 - O único `POST` da integração é a solicitação de token; não há escrita de
   dados no Businessmap.
-- A chamada direta continua dependendo de permissões da conta e de CORS/rede
-  do ambiente; o vínculo manual permanece como alternativa.
 - Credenciais reais não devem ser cadastradas no ambiente público de
   homologação.
+
+## ADR-0005 — Proxy same-origin restrito para o Businessmap
+
+### Contexto
+
+A chamada direta do navegador para `{subdomain}.kanbanize.com` é bloqueada
+por CORS antes de validar credenciais: o preflight de `POST /oauth/token`
+responde `405` sem `Access-Control-Allow-Origin` para a origem do planner, e
+o preflight da API só autoriza o próprio host do Businessmap.
+
+### Decisão
+
+O cliente chama somente rotas same-origin
+`/api/businessmap/{subdomain}/oauth/token` e
+`/api/businessmap/{subdomain}/api/v2/...`. A mesma implementação
+(`proxy/businessmap-proxy.mjs`) roda como middleware do Vite em dev/preview e
+como `_worker.js` (Cloudflare Pages advanced mode) gerado na raiz do `dist`
+pelo build normal, com `_routes.json` limitando a invocação a `/api/*`. O
+deploy da homologação precisa incluir o `dist` completo com `_worker.js` e
+`_routes.json` (ZIP de upload direto ou `wrangler pages deploy dist`).
+
+O proxy não é um open proxy: valida o subdomínio por regex estrita, permite
+somente `POST /oauth/token` (corpo restrito a
+`grant_type=client_credentials`) e `GET` de `cards`, `cards/{id}`, `boards`,
+`boards/{id}/columns` e `users`; rejeita outros métodos/caminhos e
+requisições cross-site (`Origin`/`Sec-Fetch-Site`); encaminha apenas
+`Authorization`, `Accept` e `Content-Type`; preserva status/corpo/content-type
+com `Cache-Control: no-store`; não armazena nem registra credenciais/token.
+
+### Consequências
+
+- A integração funciona em `npm run dev`, `npm run preview` e na homologação
+  Pages atualizada com o worker; continua somente leitura de dados.
+- No HTML único aberto via `file://` não há proxy: a UI/cliente explicam a
+  limitação de CORS e o vínculo manual permanece disponível.
+- Erros distinguem a etapa (obter token × consultar tickets) e incluem
+  status/código seguro quando houver, sem vazar segredo.

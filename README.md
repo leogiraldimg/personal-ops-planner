@@ -30,7 +30,9 @@ com Kanban, dashboard e vínculo somente leitura com tickets do Businessmap.
 - **Backup JSON** e **exportação/importação .sqlite**, sem credenciais OAuth.
 
 Fora do MVP: integração direta com Outlook/Teams, uso multiusuário, escrita no
-Businessmap, backend e sincronização entre dispositivos.
+Businessmap, backend de dados e sincronização entre dispositivos. A única peça
+de servidor é um proxy same-origin restrito para contornar o CORS do
+Businessmap (sem armazenar dados nem credenciais).
 
 ## Como rodar
 
@@ -98,7 +100,8 @@ SQLite. As credenciais OAuth do Businessmap nunca entram nele.
 ## Businessmap (somente leitura)
 
 1. Na visão **Businessmap**, informe o subdomínio da conta
-   (ex.: `minha-empresa`, de `minha-empresa.kanbanize.com`).
+   (ex.: `minha-empresa`) ou cole a URL completa
+   (`https://minha-empresa.businessmap.io/...`).
 2. Crie credenciais OAuth na sua conta Businessmap
    (**My Account → API → OAuth credentials**) e informe Client ID e Client
    Secret. Eles são salvos apenas no IndexedDB local, separados dos dados
@@ -114,15 +117,30 @@ As chamadas de dados usam exclusivamente `GET` na API v2 (`/boards`, `/cards`,
 `/cards/{id}`) com `Authorization: Bearer`. Não há código de escrita de dados:
 a aplicação nunca cria, move, comenta ou altera tickets.
 
-**Limitações/CORS:** a chamada direta do navegador à API depende das permissões
-da conta e das políticas do ambiente (CORS, proxy corporativo). Se for
-bloqueada, o vínculo manual por ID/URL continua funcionando, e um transporte
-aprovado (por exemplo, Power Automate) pode ser adotado depois sem mudar o
-domínio, pois o cliente está isolado em `src/infra/businessmap.ts`.
+**Proxy same-origin (CORS):** o Businessmap não autoriza CORS para a origem
+do planner — o preflight do token/API é recusado antes de validar as
+credenciais. Por isso o navegador chama apenas rotas same-origin
+`/api/businessmap/{subdomain}/oauth/token` e
+`/api/businessmap/{subdomain}/api/v2/...`, e um proxy restrito encaminha ao
+Businessmap. Ele roda no middleware do Vite em `npm run dev`/`npm run preview`
+e, na homologação Cloudflare Pages, no `_worker.js` gerado na raiz do `dist`
+pelo `npm run build` (advanced mode, com `_routes.json` limitando o worker a
+`/api/*`). Para publicar a homologação, o deploy precisa incluir o `dist`
+completo — inclusive `_worker.js` e `_routes.json` na raiz do ZIP/upload
+(ou `wrangler pages deploy dist`); subir só os assets estáticos deixa a
+integração sem proxy. O proxy valida subdomínio, método e caminho por
+allowlist (só `POST /oauth/token` e `GET` de cards/boards/columns/users),
+rejeita requisições cross-site, encaminha apenas
+`Authorization`/`Accept`/`Content-Type` e não armazena nem registra
+credenciais ou token. Abrindo o HTML único via `file://` não há proxy e a
+integração não funciona; o vínculo manual por ID/URL continua disponível.
+Não cadastre um Client Secret real no ambiente público de homologação.
 
 ## Arquitetura
 
-- React + TypeScript + Vite, sem backend.
+- React + TypeScript + Vite, sem backend de dados; proxy same-origin restrito
+  do Businessmap em `proxy/businessmap-proxy.mjs` (Vite dev/preview e
+  `_worker.js` do Cloudflare Pages gerado no build).
 - `src/domain/` — tipos e regras puras (alertas, filtros, relatórios, cobertura,
   divergências, recorrência, backup/migração, importação) com testes Vitest.
 - `src/infra/` — SQLite relacional (`sqliteStore.ts`), arquivo no disco e fila

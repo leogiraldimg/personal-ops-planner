@@ -169,6 +169,14 @@ com `Cache-Control: no-store`; não armazena nem registra credenciais/token.
 - Em rede corporativa, o fetch upstream do Node (dev/preview/diagnóstico)
   respeita `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` via undici `ProxyAgent`
   (`proxy/corporate-proxy.mjs`, somente Node — fora do bundle e do worker).
+  A aba Dados e configurações permite salvar esses três campos no IndexedDB
+  local (registro separado, senha mascarada, fora do SQLite/backup/logs); o
+  cliente os envia por requisição em header codificado somente ao middleware
+  Vite local, onde prevalecem sobre o ambiente e o dispatcher é resolvido
+  por requisição. O worker Cloudflare rejeita esse header
+  (`businessmap_proxy_config_not_allowed`), a UI desabilita os campos fora de
+  origem local e o teste de conexão usa credenciais falsas. PAC e
+  NTLM/Kerberos não são interpretados automaticamente.
   Falhas upstream devolvem `502` com causa sanitizada de allowlist
   (ex.: `ENOTFOUND`, `UPSTREAM_TIMEOUT`,
   `UNABLE_TO_VERIFY_LEAF_SIGNATURE`), timeout de 15 s e redirect não seguido

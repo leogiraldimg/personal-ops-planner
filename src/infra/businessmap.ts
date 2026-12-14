@@ -1,4 +1,11 @@
 import { Ticket, nowIso } from '../domain/types';
+import { loadCorporateProxySettings } from './db';
+import {
+  CORPORATE_PROXY_HEADER,
+  CorporateProxySettings,
+  encodeCorporateProxyHeader,
+  hasCorporateProxySettings,
+} from './proxySettings';
 
 /**
  * Cliente Businessmap SOMENTE LEITURA de dados.
@@ -20,6 +27,12 @@ export interface BusinessmapClientOptions {
   now?: () => number;
   /** Protocolo da página; injetável para testes. Padrão: location.protocol. */
   protocol?: string;
+  /**
+   * Configuração de proxy corporativo da UI. Padrão: carrega do IndexedDB
+   * local a cada chamada; null força somente variáveis de ambiente locais.
+   */
+  corporateProxy?: CorporateProxySettings | null;
+  corporateProxyProvider?: () => Promise<CorporateProxySettings | null>;
 }
 
 interface CachedToken {
@@ -119,13 +132,13 @@ const safeCauseCode = (cause: string) => (/^[A-Z0-9_]{1,64}$/.test(cause) ? caus
 
 const causeGuidance = (cause: string): string => {
   if (['ENOTFOUND', 'EAI_AGAIN'].includes(cause)) {
-    return 'Parece DNS: confira o subdomínio, VPN/DNS corporativo e se HTTPS_PROXY/NO_PROXY estão corretos no terminal do npm run dev.';
+    return 'Parece DNS: confira o subdomínio, VPN/DNS corporativo e se HTTP_PROXY/HTTPS_PROXY/NO_PROXY estão corretos em Dados e configurações (ou no terminal do npm run dev).';
   }
   if ([
     'UPSTREAM_TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
     'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT',
   ].includes(cause)) {
-    return 'Parece timeout de firewall/proxy corporativo: o navegador pode usar proxy/PAC que o Node não usa sozinho. Defina HTTPS_PROXY (e NO_PROXY se preciso) no terminal, reinicie o dev e rode o diagnóstico.';
+    return 'Parece timeout de firewall/proxy corporativo: o navegador pode usar proxy/PAC que o Node não usa sozinho. Configure HTTPS_PROXY (e NO_PROXY se preciso) em Dados e configurações ou no terminal, reinicie o dev se usar variável e rode o diagnóstico.';
   }
   if ([
     'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
@@ -140,15 +153,15 @@ const causeGuidance = (cause: string): string => {
     return 'BUSINESSMAP_CA_CERT_PATH aponta para um PEM ilegível/inválido; corrija o caminho da CA corporativa e reinicie o dev, sem desativar a verificação TLS.';
   }
   if (cause === 'BUSINESSMAP_PROXY_CONFIG_INVALID') {
-    return 'A variável de proxy corporativo (HTTPS_PROXY/HTTP_PROXY) está malformada ou usa esquema não suportado; corrija-a no terminal e reinicie o dev.';
+    return 'A configuração de proxy corporativo está malformada ou usa esquema não suportado; corrija HTTP_PROXY/HTTPS_PROXY/NO_PROXY em Dados e configurações (ou nas variáveis do terminal) e tente novamente.';
   }
   if ([
     'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'EPIPE', 'EHOSTUNREACH',
     'ENETUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_DESTROYED', 'UND_ERR_CLOSED',
   ].includes(cause)) {
-    return 'A conexão foi recusada/interrompida: confira proxy corporativo (HTTPS_PROXY/NO_PROXY), firewall e VPN, reinicie o dev e rode o diagnóstico.';
+    return 'A conexão foi recusada/interrompida: confira proxy corporativo em Dados e configurações (HTTP_PROXY/HTTPS_PROXY/NO_PROXY), firewall e VPN e rode o diagnóstico.';
   }
-  return 'Confira subdomínio, rede/VPN e proxy corporativo (HTTPS_PROXY/NO_PROXY), reinicie o dev e rode npm run diagnose:businessmap -- <subdomínio>.';
+  return 'Confira subdomínio, rede/VPN e proxy corporativo em Dados e configurações (HTTP_PROXY/HTTPS_PROXY/NO_PROXY) e rode npm run diagnose:businessmap -- <subdomínio>.';
 };
 
 const proxyErrorMessage = (
@@ -164,6 +177,12 @@ const proxyErrorMessage = (
   }
   if (code === 'businessmap_proxy_upstream_redirect') {
     return `O Businessmap/proxy corporativo redirecionou a chamada ao ${stageLabel(stage)} (${status}${safeCause ? `, causa ${safeCause}` : ''}), o que indica portal de login, inspeção ou bloqueio de rede. Confira proxy/VPN e rode o diagnóstico; envie só status/causa, nunca o secret.`;
+  }
+  if (code === 'businessmap_proxy_config_not_allowed') {
+    return 'A configuração de proxy corporativo da UI só funciona no planner local (npm run dev/preview); na homologação pública ela é rejeitada e nenhuma senha de proxy deve ser cadastrada lá. Remova a configuração salva neste navegador ou rode localmente.';
+  }
+  if (code === 'businessmap_proxy_config_invalid') {
+    return `Configuração de proxy corporativo inválida ao ${stageLabel(stage)} (${status}). ${causeGuidance('BUSINESSMAP_PROXY_CONFIG_INVALID')}`;
   }
   if (code === 'businessmap_proxy_cross_site_forbidden') {
     return `O proxy recusou a chamada ao ${stageLabel(stage)} por origem cruzada (403). Abra o planner pela mesma origem do proxy.`;
@@ -191,6 +210,8 @@ export class BusinessmapClient {
   private readonly fetchFn: FetchFn;
   private readonly now: () => number;
   private readonly protocol?: string;
+  private readonly corporateProxy?: CorporateProxySettings | null;
+  private readonly corporateProxyProvider?: () => Promise<CorporateProxySettings | null>;
 
   constructor(
     private readonly cfg: BusinessmapConfig,
@@ -199,6 +220,17 @@ export class BusinessmapClient {
     this.fetchFn = options.fetchFn ?? fetch;
     this.now = options.now ?? Date.now;
     this.protocol = options.protocol;
+    this.corporateProxy = options.corporateProxy;
+    this.corporateProxyProvider = options.corporateProxyProvider;
+  }
+
+  private async proxyHeaders(): Promise<Record<string, string>> {
+    const settings = this.corporateProxy !== undefined
+      ? this.corporateProxy
+      : await (this.corporateProxyProvider ?? loadCorporateProxySettings)()
+        .catch(() => null);
+    if (!hasCorporateProxySettings(settings)) return {};
+    return { [CORPORATE_PROXY_HEADER]: encodeCorporateProxyHeader(settings!) };
   }
 
   private async requestToken(): Promise<string> {
@@ -211,6 +243,7 @@ export class BusinessmapClient {
           Authorization: basicAuthorization(this.cfg.clientId, this.cfg.clientSecret),
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
+          ...(await this.proxyHeaders()),
         },
         body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
       });
@@ -270,7 +303,11 @@ export class BusinessmapClient {
       try {
         res = await this.fetchFn(`${base}/api/v2${path}`, {
           method: 'GET',
-          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+            ...(await this.proxyHeaders()),
+          },
         });
       } catch {
         throw networkError('dados');
@@ -300,6 +337,90 @@ export class BusinessmapClient {
     }
     throw new Error('Businessmap recusou o token OAuth (401).');
   }
+}
+
+export interface BusinessmapConnectionTestResult {
+  ok: boolean;
+  status: number | null;
+  code: string;
+  cause: string;
+  proxySource: string;
+  tlsVerifyDisabled: boolean;
+  message: string;
+}
+
+/**
+ * Testa alcance do Businessmap com credenciais FALSAS (nunca usa o secret
+ * real). 401 invalid_client é o sucesso esperado: prova que proxy/rede/TLS
+ * chegaram à validação de credenciais.
+ */
+export async function testBusinessmapConnection(
+  subdomain: string,
+  options: {
+    fetchFn?: FetchFn;
+    protocol?: string;
+    corporateProxy?: CorporateProxySettings | null;
+  } = {},
+): Promise<BusinessmapConnectionTestResult> {
+  const base = businessmapProxyBase(subdomain, options.protocol);
+  const fetchFn = options.fetchFn ?? fetch;
+  const settings = options.corporateProxy !== undefined
+    ? options.corporateProxy
+    : await loadCorporateProxySettings().catch(() => null);
+  const headers: Record<string, string> = {
+    Authorization: basicAuthorization('planner-diagnostic', 'fake-secret'),
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Accept: 'application/json',
+  };
+  if (hasCorporateProxySettings(settings)) {
+    headers[CORPORATE_PROXY_HEADER] = encodeCorporateProxyHeader(settings!);
+  }
+  let res: Response;
+  try {
+    res = await fetchFn(`${base}/oauth/token`, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
+    });
+  } catch {
+    return {
+      ok: false,
+      status: null,
+      code: 'LOCAL_PROXY_UNREACHABLE',
+      cause: '',
+      proxySource: '',
+      tlsVerifyDisabled: false,
+      message: networkError('token').message,
+    };
+  }
+  noteTlsVerifyHeader(res);
+  const details = await responseErrorDetails(res);
+  const code = safeErrorCode(details.code);
+  const cause = safeCauseCode(details.cause);
+  const proxySource = res.headers.get('x-businessmap-proxy-source') ?? '';
+  const tlsVerifyDisabled = res.headers.get('x-businessmap-tls-verify') === 'disabled';
+  const sourceLabel = proxySource ? ` Origem do proxy: ${proxySource}.` : '';
+  if (res.status === 401 && code === 'invalid_client') {
+    return {
+      ok: true,
+      status: res.status,
+      code,
+      cause,
+      proxySource,
+      tlsVerifyDisabled,
+      message: `Conexão OK: o Businessmap respondeu 401 invalid_client às credenciais falsas do teste, ou seja, rede/proxy/TLS alcançaram a validação.${sourceLabel}`,
+    };
+  }
+  const proxyMessage = proxyErrorMessage('token', res.status, code, cause);
+  return {
+    ok: false,
+    status: res.status,
+    code,
+    cause,
+    proxySource,
+    tlsVerifyDisabled,
+    message: `${proxyMessage ?? `O Businessmap respondeu ${res.status}${code ? ` (${code})` : ''} ao teste com credenciais falsas.`}${sourceLabel}`,
+  };
 }
 
 /**

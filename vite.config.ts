@@ -3,9 +3,15 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteSingleFile } from 'vite-plugin-singlefile';
-import { handleBusinessmapProxy, sanitizeUpstreamCause } from './proxy/businessmap-proxy.mjs';
 import {
-  createCorporateFetch,
+  CORPORATE_PROXY_HEADER,
+  handleBusinessmapProxy,
+  sanitizeUpstreamCause,
+} from './proxy/businessmap-proxy.mjs';
+import {
+  createCorporateFetchForConfig,
+  decodeCorporateProxyHeader,
+  effectiveProxySource,
   isBusinessmapTlsVerifyDisabled,
 } from './proxy/corporate-proxy.mjs';
 
@@ -29,8 +35,6 @@ type Middleware = (
 
 /** Proxy same-origin do Businessmap no dev e no preview do Vite. */
 function businessmapProxyMiddleware(): Middleware {
-  // Fetch upstream do Node respeitando proxy corporativo (HTTPS_PROXY etc.).
-  const upstreamFetch = createCorporateFetch(process.env);
   const tlsVerifyDisabled = isBusinessmapTlsVerifyDisabled(process.env);
   return (req, res, next) => {
     if (!req.url?.startsWith('/api/businessmap/')) { next(); return; }
@@ -42,6 +46,7 @@ function businessmapProxyMiddleware(): Middleware {
       const headers = new Headers();
       for (const name of [
         'authorization', 'accept', 'content-type', 'origin', 'sec-fetch-site',
+        CORPORATE_PROXY_HEADER,
       ]) {
         const value = req.headers[name];
         if (Array.isArray(value)) value.forEach((v) => headers.append(name, v));
@@ -58,10 +63,43 @@ function businessmapProxyMiddleware(): Middleware {
         headers,
         body: body ? body.slice().buffer as ArrayBuffer : undefined,
       });
-      const response = await handleBusinessmapProxy(request, upstreamFetch);
+      // Configuração de proxy da UI local (Dados e configurações), por
+      // requisição, prevalecendo sobre env. Somente este middleware a honra;
+      // o worker Cloudflare rejeita o header. Nunca registrar o conteúdo.
+      let uiProxyConfig = null;
+      const proxyHeader = headers.get(CORPORATE_PROXY_HEADER);
+      if (proxyHeader) {
+        try {
+          uiProxyConfig = decodeCorporateProxyHeader(proxyHeader);
+        } catch {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          if (tlsVerifyDisabled) res.setHeader('x-businessmap-tls-verify', 'disabled');
+          res.end(new TextEncoder().encode(JSON.stringify({
+            error: 'businessmap_proxy_config_invalid',
+            cause: 'BUSINESSMAP_PROXY_CONFIG_INVALID',
+          })));
+          return;
+        }
+      }
+      const upstreamFetch = createCorporateFetchForConfig(process.env, uiProxyConfig);
+      const response = await handleBusinessmapProxy(request, upstreamFetch, {
+        allowBrowserProxyConfig: true,
+      });
       if (!response) { next(); return; }
       res.statusCode = response.status;
       response.headers.forEach((value, name) => res.setHeader(name, value));
+      // Origem efetiva do proxy (sem segredo) para a UI/diagnóstico.
+      try {
+        const subdomain = new URL(req.url ?? '/', `http://${host}`).pathname
+          .split('/').filter(Boolean)[2] ?? '';
+        res.setHeader('x-businessmap-proxy-source', effectiveProxySource(
+          process.env,
+          uiProxyConfig,
+          `https://${subdomain}.kanbanize.com/oauth/token`,
+        ));
+      } catch { /* diagnóstico opcional */ }
       // Avisa a UI (sem segredo) quando o opt-in local verify=false está ativo.
       if (tlsVerifyDisabled) res.setHeader('x-businessmap-tls-verify', 'disabled');
       res.end(new Uint8Array(await response.arrayBuffer()));

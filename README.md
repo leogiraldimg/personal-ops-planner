@@ -22,6 +22,11 @@ com Kanban, dashboard e vínculo somente leitura com tickets do Businessmap.
   status oficial separado do acompanhamento local, última sincronização,
   divergências, tickets sem acompanhamento e cobertura por tema. Vínculo manual
   por ID/URL quando a API não estiver configurada.
+- **Comentários e anexos locais por ticket**: detalhe com abas Resumo,
+  Comentários e Anexos do ticket; comentários editáveis com vários anexos e
+  anexos diretos ao ticket, upload múltiplo/arrastar-e-soltar, prévia de
+  imagem/PDF e download. São registros do planner, nunca enviados ao
+  Businessmap. Limite de 10 MB por arquivo.
 - **Relatórios**: resumo semanal por tema em texto pronto para copiar para
   e-mail/Teams e download em Markdown.
 - **Importação do Microsoft To Do** por CSV, JSON ou texto, com prévia.
@@ -61,7 +66,8 @@ O HTML único inclui o motor SQLite (WASM) embutido e funciona offline.
 
 Os dados vivem **somente** num arquivo `personal-ops-planner.sqlite` no seu
 disco, num schema relacional versionado (temas, subtemas, pessoas, tarefas,
-checklist, histórico, links, tickets e vínculos). Não há cópia principal no
+checklist, histórico, links, tickets, vínculos, comentários locais e anexos
+locais como BLOB). Arquivos de schema v1 são migrados para v2 sem perda. Não há cópia principal no
 navegador: o IndexedDB guarda apenas a referência do arquivo (para reabrir),
 as credenciais OAuth do Businessmap e, durante a migração, o estado legado.
 
@@ -88,8 +94,10 @@ SQLite. As credenciais OAuth do Businessmap nunca entram nele.
 - **Dados e configurações → Baixar .sqlite**: baixa uma cópia do banco atual.
   **Importar .sqlite** substitui os dados e grava no arquivo conectado.
 - **Exportar backup**: baixa um JSON com temas, pessoas,
-  tarefas, retratos de tickets e configurações. As credenciais OAuth do Businessmap **nunca**
-  entra no backup.
+  tarefas, retratos de tickets, comentários/anexos locais (conteúdo em
+  base64, portanto o JSON pode ficar grande) e configurações. As credenciais
+  OAuth do Businessmap **nunca** entram no backup. Backups antigos sem
+  comentários/anexos continuam importáveis.
 - **Importar backup**: substitui os dados locais (com migração de schema).
 - **Importar do Microsoft To Do**: aceita CSV (colunas `Title`/`Título`,
   `Due Date`/`Vencimento`, `List`/`Lista`, `Status`, `Notes`/`Notas`, separador
@@ -115,7 +123,11 @@ HTTP Basic e `grant_type=client_credentials`; o access token fica somente em
 memória, é reutilizado até perto do vencimento e renovado automaticamente.
 As chamadas de dados usam exclusivamente `GET` na API v2 (`/boards`, `/cards`,
 `/cards/{id}`) com `Authorization: Bearer`. Não há código de escrita de dados:
-a aplicação nunca cria, move, comenta ou altera tickets.
+a aplicação nunca cria, move, comenta ou altera tickets. A aba de comentários
+e os anexos do detalhe são exclusivamente locais: sincronizar o retrato ou
+desvincular o ticket de uma tarefa não os apaga; excluir um comentário apaga
+seus anexos, e excluir o retrato do ticket (cascata no SQLite) apaga todo o
+registro local dele.
 
 **Proxy same-origin (CORS):** o Businessmap não autoriza CORS para a origem
 do planner — o preflight do token/API é recusado antes de validar as

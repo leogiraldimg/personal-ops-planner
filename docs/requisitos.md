@@ -61,6 +61,17 @@
 - Sinalizar divergências entre ticket e acompanhamento local.
 - Listar tickets sem acompanhamento local e cobertura do backlog por tema/subtema.
 - Nunca criar, mover, comentar ou alterar tickets no Businessmap.
+- Detalhe do ticket com abas Resumo, Comentários (contagem) e Anexos do ticket
+  (contagem), acessível das listas Businessmap e dos tickets no modal de tarefa.
+- Comentários locais por ticket: criar, editar e excluir com confirmação,
+  datas de criação/edição, ordem cronológica e texto multilinha.
+- Anexos locais em comentários (vários, ao criar ou depois) e anexos diretos
+  ao ticket sem comentário; upload múltiplo e arrastar/soltar, limite de
+  10 MB por arquivo com erro claro, nome/tamanho/tipo/data, download, exclusão
+  com confirmação e prévia segura de imagem/PDF.
+- Comentários/anexos são somente locais, gravados no SQLite (BLOB), nunca
+  postados/enviados ao Businessmap; sincronização do retrato e desvinculação
+  de tarefa não os apagam. Excluir comentário apaga seus anexos.
 - Autenticação OAuth 2.0 client credentials com Client ID e Client Secret configurados localmente pelo usuário, secret mascarado e fora do SQLite, backups e repositório; access token somente em memória, com renovação automática.
 - Chamadas via proxy same-origin restrito (`/api/businessmap/{subdomain}/...`), pois o Businessmap bloqueia CORS direto do navegador; proxy no Vite dev/preview e no `_worker.js` da homologação Pages, com allowlist de método/caminho/subdomínio e rejeição cross-site, sem armazenar credenciais/token. Em `file://` a integração não funciona e o vínculo manual permanece.
 
@@ -68,7 +79,9 @@
 
 - Resumo semanal por tema, com concluídas, atrasadas, bloqueios e decisões pendentes.
 - Relatório em texto pronto para copiar para e-mail ou Teams, sem integração direta.
-- Exportação/importação de backup.
+- Exportação/importação de backup JSON incluindo comentários/anexos em base64;
+  backup antigo sem esses campos importa normalmente. Exportação/importação
+  .sqlite preserva tudo, com migração de schema v1 para v2 sem perda.
 - Aplicação local-first, utilizável offline após o carregamento inicial.
 - Arquivo .sqlite no disco via File System Access API (Chrome/Edge), com
   indicador de salvamento, reconexão com permissão e migração única do

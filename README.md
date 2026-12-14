@@ -148,6 +148,57 @@ credenciais ou token. Abrindo o HTML único via `file://` não há proxy e a
 integração não funciona; o vínculo manual por ID/URL continua disponível.
 Não cadastre um Client Secret real no ambiente público de homologação.
 
+**Troubleshooting em rede corporativa:** o navegador pode usar proxy/PAC/CA
+da empresa, mas o fetch do Node no middleware do Vite não usa isso sozinho.
+Se aparecer `LOCAL_PROXY_UNREACHABLE`, o navegador nem falou com o proxy do
+planner: confirme que está no `localhost` do `npm run dev`/`npm run preview`
+(servidor rodando) ou na homologação atualizada, e reinicie o servidor após
+`git pull`/`npm install`. Se aparecer `502` com `causa <CÓDIGO>`, o proxy
+respondeu mas não alcançou o Businessmap; a mensagem orienta por causa
+(DNS, timeout/firewall, certificado/CA, proxy malformado, redirect).
+
+No terminal que roda o dev/preview, o proxy upstream respeita
+`HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy` e `NO_PROXY`/`no_proxy`
+(ex.: PowerShell: `$env:HTTPS_PROXY = "http://proxy.empresa:8080"` antes de
+`npm run dev`; o valor nunca é registrado). Para inspeção TLS corporativa,
+mantenha a verificação ligada e forneça a CA da empresa por
+`NODE_EXTRA_CA_CERTS` (PEM, lido na partida do Node),
+`BUSINESSMAP_CA_CERT_PATH` (PEM lido pelo proxy local) ou, nas versões do
+Node que suportam `--use-system-ca`, `npm run dev:system-ca` /
+`npm run preview:system-ca`.
+
+**`verify=false` (opt-in local, decisão explícita):** se a CA não for
+viável no ambiente corporativo, é possível desativar a verificação TLS
+**somente** no fetch upstream do Businessmap do dev/preview local (nunca é
+padrão, nunca vale na homologação/worker e não usa
+`NODE_TLS_REJECT_UNAUTHORIZED` global), combinável com `HTTPS_PROXY`:
+
+```powershell
+$env:BUSINESSMAP_TLS_VERIFY = "false"
+npm run dev
+# para desligar:
+Remove-Item Env:BUSINESSMAP_TLS_VERIFY
+npm run dev
+```
+
+Só o valor `false` ativa. Com ele ativo, a tela Businessmap mostra aviso
+persistente de risco: sem verificação, um interceptador na rede (MITM)
+poderia capturar Client Secret e access token. Prefira a CA corporativa ou
+`dev:system-ca` quando possível e desligue o opt-in ao terminar.
+
+Diagnóstico sem credenciais reais (POST com credenciais falsas; o esperado
+é `401 invalid_client`, provando rede/proxy/TLS):
+
+```bash
+npm run diagnose:businessmap -- minha-empresa
+# ou, se o Node suportar a CA do sistema:
+npm run diagnose:businessmap:system-ca -- minha-empresa
+```
+
+Compartilhe de volta somente o status/causa impressos e se estava em
+`localhost` ou homologação — nunca Client Secret, token ou URL de proxy com
+credenciais.
+
 ## Arquitetura
 
 - React + TypeScript + Vite, sem backend de dados; proxy same-origin restrito

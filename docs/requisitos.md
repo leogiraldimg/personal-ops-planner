@@ -74,6 +74,7 @@
   de tarefa não os apagam. Excluir comentário apaga seus anexos.
 - Autenticação OAuth 2.0 client credentials com Client ID e Client Secret configurados localmente pelo usuário, secret mascarado e fora do SQLite, backups e repositório; access token somente em memória, com renovação automática.
 - Chamadas via proxy same-origin restrito (`/api/businessmap/{subdomain}/...`), pois o Businessmap bloqueia CORS direto do navegador; proxy no Vite dev/preview e no `_worker.js` da homologação Pages, com allowlist de método/caminho/subdomínio e rejeição cross-site, sem armazenar credenciais/token. Em `file://` a integração não funciona e o vínculo manual permanece.
+- Rede corporativa: proxy upstream do Node respeita `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`; erros com etapa e causa sanitizada (DNS/timeout/certificado/proxy/redirect) e diagnóstico `npm run diagnose:businessmap` só com credenciais falsas. TLS verificado por padrão (CA via `NODE_EXTRA_CA_CERTS`/`BUSINESSMAP_CA_CERT_PATH`/`--use-system-ca` quando suportado); `verify=false` somente como opt-in local explícito `BUSINESSMAP_TLS_VERIFY=false` no dev/preview, escopado ao upstream Businessmap, nunca na homologação, com aviso persistente de risco MITM na UI.
 
 ## Relatórios e dados
 

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { AppState, emptyState } from '../domain/types';
+import { base64ToBytes, bytesToBase64 } from '../domain/logic';
 import {
   exportDatabase, initSqlite, isSqliteBytes, openDatabase, readState, writeState,
 } from './sqliteStore';
@@ -23,6 +24,13 @@ const richState = (): AppState => ({
   ],
   tickets: [
     { id: '123', title: 'Ticket', board: 'Board', column: 'Doing', owner: 'Ana', dueDate: '2026-02-01', url: 'https://exemplo/123', lastSyncedAt: '2026-01-02T00:00:00Z', manual: false },
+  ],
+  ticketComments: [
+    { id: 'tc1', ticketId: '123', body: 'Comentário local\nsegunda linha', createdAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-03T00:00:00Z' },
+  ],
+  ticketAttachments: [
+    { id: 'ta1', ticketId: '123', commentId: null, name: 'direto.bin', mimeType: 'application/octet-stream', size: 5, dataBase64: bytesToBase64(new Uint8Array([0, 1, 2, 250, 255])), createdAt: '2026-01-02T00:00:00Z' },
+    { id: 'ta2', ticketId: '123', commentId: 'tc1', name: 'nota.txt', mimeType: 'text/plain', size: 4, dataBase64: bytesToBase64(new TextEncoder().encode('nota')), createdAt: '2026-01-02T01:00:00Z' },
   ],
   tasks: [
     {
@@ -66,6 +74,10 @@ describe('SQLite em arquivo', () => {
     expect(tables).toContain('tasks');
     expect(tables).toContain('task_tickets');
     expect(tables).toContain('theme_stakeholders');
+    expect(tables).toContain('ticket_comments');
+    expect(tables).toContain('ticket_attachments');
+    expect([...base64ToBytes(reopened.state.ticketAttachments[0]!.dataBase64)])
+      .toEqual([0, 1, 2, 250, 255]);
     const joined = reopened.db.exec(
       `SELECT tasks.title, themes.name, tickets.title FROM tasks
        JOIN themes ON themes.id = tasks.theme_id
@@ -139,5 +151,44 @@ describe('SaveQueue', () => {
   it('propaga erro de escrita para quem aguardava', async () => {
     const queue = new SaveQueue<number>(async () => { throw new Error('disco cheio'); });
     await expect(queue.enqueue(1)).rejects.toThrow('disco cheio');
+  });
+});
+
+
+describe('migração e cascatas de comentários/anexos', () => {
+  it('abre schema v1 sem tabelas locais, preserva dados e migra para v2', async () => {
+    const state = richState();
+    const opened = await openDatabase(new Uint8Array(0), wasmBinary);
+    writeState(opened.db, { ...state, ticketComments: [], ticketAttachments: [] });
+    opened.db.run('DROP TABLE ticket_attachments');
+    opened.db.run('DROP TABLE ticket_comments');
+    opened.db.run("UPDATE meta SET value = '1' WHERE key = 'schema_version'");
+    const v1Bytes = exportDatabase(opened.db);
+    opened.db.close();
+
+    const migrated = await openDatabase(v1Bytes, wasmBinary);
+    expect(migrated.state.tasks).toHaveLength(2);
+    expect(migrated.state.tickets).toHaveLength(1);
+    expect(migrated.state.ticketComments).toEqual([]);
+    expect(migrated.state.ticketAttachments).toEqual([]);
+    const version = migrated.db.exec("SELECT value FROM meta WHERE key = 'schema_version'")[0]?.values;
+    expect(version).toEqual([['2']]);
+    // Depois da migração, o novo registro local grava normalmente.
+    writeState(migrated.db, state);
+    expect(readState(migrated.db).ticketAttachments).toHaveLength(2);
+    migrated.db.close();
+  });
+
+  it('FKs: excluir comentário apaga seus anexos; excluir ticket apaga registro local', async () => {
+    const opened = await openDatabase(new Uint8Array(0), wasmBinary);
+    writeState(opened.db, richState());
+    opened.db.run('PRAGMA foreign_keys = ON');
+    opened.db.run("DELETE FROM ticket_comments WHERE id = 'tc1'");
+    expect(opened.db.exec('SELECT id FROM ticket_attachments ORDER BY id')[0]?.values)
+      .toEqual([['ta1']]);
+    opened.db.run("DELETE FROM tickets WHERE id = '123'");
+    expect(opened.db.exec('SELECT COUNT(*) FROM ticket_comments')[0]?.values).toEqual([[0]]);
+    expect(opened.db.exec('SELECT COUNT(*) FROM ticket_attachments')[0]?.values).toEqual([[0]]);
+    opened.db.close();
   });
 });

@@ -6,7 +6,8 @@ import {
 import {
   Filters, allAlerts, applyStatusChange, backlogCoverage, divergences, emptyFilters,
   exportBackup, filterTasks, importBackup, isOpen, isStaleSync, oneOnOneAgenda,
-  parseTodoImport, personById, personStats, subthemesOf, taskAlerts, themeById,
+  formatBytes, mergeTicketSnapshots, parseTodoImport, personById, personStats, subthemesOf, taskAlerts, themeById,
+  ticketLocalCounts, totalAttachmentBytes,
   themePath, themeScopeIds, unaccompaniedTickets, weeklyReport, ImportedTask,
 } from './domain/logic';
 import {
@@ -19,6 +20,7 @@ import {
   requestFilePermission,
 } from './infra/fileStore';
 import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap';
+import TicketDetail from './ui/TicketDetail';
 
 type View = 'dashboard' | 'kanban' | 'hoje' | 'semana' | 'lista' | 'calendario'
   | 'pessoas' | 'temas' | 'aguardando' | 'businessmap' | 'relatorios' | 'dados';
@@ -147,6 +149,7 @@ export default function App() {
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [editingTheme, setEditingTheme] = useState<Theme | null>(null);
   const [editingPerson, setEditingPerson] = useState<Person | null>(null);
+  const [detailTicketId, setDetailTicketId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const saveTimer = useRef<number | undefined>(undefined);
 
@@ -456,7 +459,7 @@ export default function App() {
           <Themes state={state} edit={setEditingTheme} setState={setState} go={setView} setFilters={setFilters} />
         )}
         {view === 'businessmap' && (
-          <Businessmap state={state} setState={setState} say={say} editTask={setEditingTask} />
+          <Businessmap state={state} setState={setState} say={say} editTask={setEditingTask} openTicket={setDetailTicketId} />
         )}
         {view === 'relatorios' && <Reports state={state} say={say} />}
         {view === 'dados' && (
@@ -484,7 +487,11 @@ export default function App() {
       </main>
       {editingTask && (
         <TaskForm state={state} initial={editingTask} close={() => setEditingTask(null)}
-          save={upsertTask} remove={deleteTask} />
+          save={upsertTask} remove={deleteTask} openTicket={setDetailTicketId} />
+      )}
+      {detailTicketId && (
+        <TicketDetail state={state} setState={setState} ticketId={detailTicketId}
+          close={() => setDetailTicketId(null)} say={say} />
       )}
       {editingTheme && (
         <ThemeForm state={state} initial={editingTheme} close={() => setEditingTheme(null)}
@@ -972,9 +979,9 @@ function Themes({ state, edit, setState, go, setFilters }: {
   );
 }
 
-function Businessmap({ state, setState, say, editTask }: {
+function Businessmap({ state, setState, say, editTask, openTicket }: {
   state: AppState; setState: (fn: (s: AppState) => AppState) => void;
-  say: (m: string) => void; editTask: (t: Task) => void;
+  say: (m: string) => void; editTask: (t: Task) => void; openTicket: (id: string) => void;
 }) {
   const [clientId, setClientId] = useState('');
   const [clientSecretInput, setClientSecretInput] = useState('');
@@ -998,11 +1005,8 @@ function Businessmap({ state, setState, say, editTask }: {
       setClientSecretInput('');
     }).catch(() => undefined);
   }, []);
-  const mergeTickets = (tickets: Ticket[]) => setState((s) => {
-    const map = new Map(s.tickets.map((t) => [t.id, t]));
-    for (const t of tickets) map.set(t.id, t);
-    return { ...s, tickets: [...map.values()] };
-  });
+  const mergeTickets = (tickets: Ticket[]) =>
+    setState((s) => mergeTicketSnapshots(s, tickets));
   const clientSecret = clientSecretInput
     || (savedCredentials?.clientId === clientId.trim() ? savedCredentials.clientSecret : '');
   const hasOAuthCredentials = Boolean(subdomain.trim() && clientId.trim() && clientSecret);
@@ -1031,9 +1035,14 @@ function Businessmap({ state, setState, say, editTask }: {
         <span className={`badge ${isStaleSync(ticket, state.settings.staleDays) ? 'danger' : 'ok'}`}>
           {ticket.lastSyncedAt ? `sincronizado em ${new Date(ticket.lastSyncedAt).toLocaleString('pt-BR')}` : 'nunca sincronizado'}
         </span>
+        <span className="badge">{ticketLocalCounts(state, ticket.id).comments} comentário(s) locais</span>
+        <span className="badge">{ticketLocalCounts(state, ticket.id).attachments} anexo(s) locais
+          {' '}({formatBytes(ticketLocalCounts(state, ticket.id).bytes)})</span>
         {ticket.url && <a className="badge" href={ticket.url} target="_blank" rel="noreferrer">Abrir no Businessmap</a>}
       </div>
       <div className="row" style={{ marginTop: 8 }}>
+        <button className="btn small" onClick={() => { mergeTickets([ticket]); openTicket(ticket.id); }}>
+          Detalhes, comentários e anexos</button>
         <select aria-label={`Vincular ticket ${ticket.id} à tarefa`} value={linkTaskId}
           onChange={(e) => setLinkTaskId(e.target.value)} style={{ maxWidth: 320 }}>
           <option value="">Selecionar tarefa para vincular…</option>
@@ -1056,7 +1065,7 @@ function Businessmap({ state, setState, say, editTask }: {
   return (
     <>
       <div className="banner info">Integração <b>somente leitura</b>: esta aplicação só faz consultas (GET).
-        Ela nunca cria, move, comenta ou altera tickets no Businessmap.</div>
+        Ela nunca cria, move, comenta ou altera tickets no Businessmap. Comentários e anexos do detalhe do ticket são locais do planner.</div>
       {error && <div className="banner danger" role="alert">{error}</div>}
       <section className="card"><h2>Configuração local</h2>
         <div className="form">
@@ -1259,6 +1268,9 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
             }} />
           </label>
         </div>
+        <p className="muted">Comentários locais: <b>{state.ticketComments.length}</b> · Anexos locais:
+          {' '}<b>{state.ticketAttachments.length}</b> ({formatBytes(totalAttachmentBytes(state))}),
+          gravados como BLOB neste arquivo.</p>
         <p className="muted">O arquivo é um banco SQLite relacional comum: pode ser inspecionado
           com qualquer ferramenta SQLite. As credenciais OAuth do Businessmap nunca entram nele.</p>
       </section>
@@ -1278,7 +1290,7 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
             }} />
           </label>
         </div>
-        <p className="muted">Importar substitui os dados locais atuais. As credenciais OAuth do Businessmap nunca são exportadas nem restauradas.</p>
+        <p className="muted">Importar substitui os dados locais atuais. O backup JSON inclui comentários e anexos locais em base64 (pode ficar grande); as credenciais OAuth do Businessmap nunca são exportadas nem restauradas.</p>
       </section>
 
       <section className="card"><h2>Importar do Microsoft To Do</h2>
@@ -1350,9 +1362,9 @@ function PeopleChecks({ state, value, onChange, label }: {
   );
 }
 
-function TaskForm({ state, initial, close, save, remove }: {
+function TaskForm({ state, initial, close, save, remove, openTicket }: {
   state: AppState; initial: Task; close: () => void;
-  save: (t: Task) => void; remove: (id: string) => void;
+  save: (t: Task) => void; remove: (id: string) => void; openTicket: (id: string) => void;
 }) {
   const [draft, setDraft] = useState<Task>(initial);
   const [checkText, setCheckText] = useState('');
@@ -1460,12 +1472,18 @@ function TaskForm({ state, initial, close, save, remove }: {
         <div className="full"><b>Tickets Businessmap vinculados</b>
           {state.tickets.length === 0 && <p className="muted">Nenhum retrato salvo; informe IDs manualmente ou busque na visão Businessmap.</p>}
           {state.tickets.map((tk) => (
-            <label key={tk.id} className="checkrow">
-              <input type="checkbox" checked={draft.ticketIds.includes(tk.id)}
-                onChange={(e) => set({
-                  ticketIds: e.target.checked ? [...draft.ticketIds, tk.id] : draft.ticketIds.filter((x) => x !== tk.id),
-                })} />
-              #{tk.id} {tk.title} <span className="muted">({tk.column || 'status oficial desconhecido'})</span></label>
+            <div key={tk.id} className="row">
+              <label className="checkrow">
+                <input type="checkbox" checked={draft.ticketIds.includes(tk.id)}
+                  onChange={(e) => set({
+                    ticketIds: e.target.checked ? [...draft.ticketIds, tk.id] : draft.ticketIds.filter((x) => x !== tk.id),
+                  })} />
+                #{tk.id} {tk.title} <span className="muted">({tk.column || 'status oficial desconhecido'})
+                  {' '}· {ticketLocalCounts(state, tk.id).comments} comentário(s)
+                  {' '}· {ticketLocalCounts(state, tk.id).attachments} anexo(s)</span></label>
+              <button type="button" className="btn secondary small" onClick={() => openTicket(tk.id)}>
+                Comentários/anexos</button>
+            </div>
           ))}
           <label style={{ marginTop: 8 }}>IDs manuais adicionais (separados por vírgula)
             <input value={manualTickets} onChange={(e) => setManualTickets(e.target.value)} placeholder="123, 456" /></label>

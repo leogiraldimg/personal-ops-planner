@@ -497,3 +497,44 @@ pre.report {
   .sidebar, .topbar, .card, .kpi, .column, .task, .gate-card, .modal { forced-color-adjust: auto; box-shadow: none; }
   .nav button.active, .btn, .badge, .cal-day.today .d { forced-color-adjust: none; }
 }
+
+/* ---------- Detalhe local do ticket: comentários e anexos ---------- */
+.ticket-detail-backdrop { z-index: 80; }
+.ticket-detail { width: min(920px, 100%); }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.tabs button {
+  padding: 10px 14px; border: 1px solid var(--border-strong); border-radius: 999px;
+  background: #fff; color: var(--purple-950); font-weight: 800;
+}
+.tabs button.active {
+  border-color: transparent; color: #fff;
+  background: linear-gradient(90deg, var(--magenta-700), var(--purple-700), #0e7490);
+}
+.ticket-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ticket-summary div { padding: 13px; border: 1px solid #f0d9ec; border-radius: 16px; background: rgba(255,255,255,.72); }
+.ticket-summary dt { color: var(--muted); font-size: 12px; font-weight: 850; text-transform: uppercase; letter-spacing: .06em; }
+.ticket-summary dd { margin: 5px 0 0; color: var(--purple-950); font-weight: 750; overflow-wrap: anywhere; }
+.ticket-comment {
+  margin-top: 14px; padding: 16px; border: 1px solid #e9d5ff; border-radius: 18px;
+  background: linear-gradient(160deg, rgba(255,255,255,.92), rgba(253,244,255,.9));
+}
+.comment-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.58; }
+.dropzone {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 12px 0;
+  padding: 16px; border: 1.5px dashed rgba(190,24,93,.42); border-radius: 18px;
+  background: rgba(255,241,247,.72); color: var(--purple-950);
+}
+.dropzone.dragging { border-color: #0891b2; background: #ecfeff; box-shadow: 0 0 0 4px rgba(34,211,238,.18); }
+.attachment-card {
+  margin-top: 10px; padding: 13px; border: 1px solid #bae6fd; border-radius: 16px;
+  background: rgba(240,249,255,.86);
+}
+.attachment-main { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-bottom: 9px; }
+.attachment-main b { overflow-wrap: anywhere; }
+.attachment-preview { display: block; max-width: 100%; max-height: 520px; margin-top: 12px; border-radius: 14px; }
+.attachment-pdf { display: block; width: 100%; height: min(65vh, 640px); margin-top: 12px; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+@media (max-width: 560px) {
+  .ticket-summary { grid-template-columns: 1fr; }
+  .tabs button { flex: 1 1 100%; }
+  .dropzone .btn { flex: 1 1 100%; }
+}

@@ -1,9 +1,9 @@
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import {
   AppState, Health, Person, Priority, RecurrenceKind, SCHEMA_VERSION, Status,
-  Task, TaskType, Theme, Ticket, emptyState,
+  Task, TaskType, Theme, Ticket, TicketAttachment, TicketComment, emptyState,
 } from '../domain/types';
-import { migrateState } from '../domain/logic';
+import { base64ToBytes, bytesToBase64, migrateState } from '../domain/logic';
 
 /**
  * SQLite real (sql.js/WASM) com schema relacional versionado.
@@ -12,7 +12,7 @@ import { migrateState } from '../domain/logic';
  * As credenciais OAuth do Businessmap nunca entram neste banco.
  */
 export const SQLITE_APP_ID = 'personal-ops-planner';
-export const SQLITE_SCHEMA_VERSION = 1;
+export const SQLITE_SCHEMA_VERSION = 2;
 const HEADER = 'SQLite format 3\0';
 
 let sqlPromise: Promise<SqlJsStatic> | null = null;
@@ -153,6 +153,26 @@ CREATE TABLE IF NOT EXISTS task_tickets (
   PRIMARY KEY (task_id, ticket_id)
 );
 CREATE INDEX IF NOT EXISTS idx_task_tickets_ticket ON task_tickets(ticket_id);
+CREATE TABLE IF NOT EXISTS ticket_comments (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  body TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_comments_ticket ON ticket_comments(ticket_id, created_at);
+CREATE TABLE IF NOT EXISTS ticket_attachments (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  comment_id TEXT REFERENCES ticket_comments(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_attachments_ticket ON ticket_attachments(ticket_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ticket_attachments_comment ON ticket_attachments(comment_id);
 `;
 
 type Row = Record<string, unknown>;
@@ -240,7 +260,8 @@ export async function openDatabase(bytes: Uint8Array, wasmBinary?: ArrayBuffer):
     }
     migrateSchema(db, version);
     const state = readState(db);
-    const hadData = state.themes.length + state.people.length + state.tasks.length + state.tickets.length > 0;
+    const hadData = state.themes.length + state.people.length + state.tasks.length + state.tickets.length
+      + state.ticketComments.length + state.ticketAttachments.length > 0;
     return { db, state, initialized: false, hadData };
   } catch (err) {
     db.close();
@@ -255,14 +276,16 @@ function initializeSchema(db: Database): void {
   db.run('INSERT OR IGNORE INTO settings(id, wip_limit, stale_days, businessmap_subdomain) VALUES (1, 5, 7, ?)', ['']);
 }
 
-/** Migrações incrementais do schema do arquivo. v1 é a versão atual. */
+/** Migrações incrementais do schema do arquivo. v2 adiciona comentários/anexos locais. */
 function migrateSchema(db: Database, fromVersion: number): void {
   if (fromVersion < 1) {
     initializeSchema(db);
     return;
   }
-  // Garantia idempotente de tabelas/índices da v1.
+  // v1 -> v2: SCHEMA_SQL usa CREATE TABLE/INDEX IF NOT EXISTS, preservando todos os dados.
   db.run(SCHEMA_SQL);
+  db.run('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)',
+    ['schema_version', String(SQLITE_SCHEMA_VERSION)]);
 }
 
 export function readState(db: Database): AppState {
@@ -315,9 +338,25 @@ export function readState(db: Database): AppState {
     owner: str(r.owner), dueDate: str(r.due_date), url: str(r.url),
     lastSyncedAt: nullable(r.last_synced_at), manual: bool(r.manual),
   }));
+  const ticketComments: TicketComment[] = queryAll(
+    db, 'SELECT * FROM ticket_comments ORDER BY created_at, id',
+  ).map((r) => ({
+    id: str(r.id), ticketId: str(r.ticket_id), body: str(r.body),
+    createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+  }));
+  const ticketAttachments: TicketAttachment[] = queryAll(
+    db, 'SELECT * FROM ticket_attachments ORDER BY created_at, id',
+  ).map((r) => {
+    const data = r.data instanceof Uint8Array ? r.data : new Uint8Array();
+    return {
+      id: str(r.id), ticketId: str(r.ticket_id), commentId: nullable(r.comment_id),
+      name: str(r.name, 'arquivo'), mimeType: str(r.mime_type, 'application/octet-stream'),
+      size: data.length, dataBase64: bytesToBase64(data), createdAt: str(r.created_at),
+    };
+  });
   return migrateState({
     schemaVersion: SCHEMA_VERSION,
-    themes, people, tasks, tickets,
+    themes, people, tasks, tickets, ticketComments, ticketAttachments,
     settings: {
       wipLimit: Math.max(1, num(settingsRow?.wip_limit, 5)),
       staleDays: Math.max(1, num(settingsRow?.stale_days, 7)),
@@ -343,6 +382,7 @@ export function writeState(db: Database, rawState: AppState): void {
   db.run('BEGIN IMMEDIATE');
   try {
     for (const table of [
+      'ticket_attachments', 'ticket_comments',
       'task_tickets', 'task_history', 'task_links', 'checklist_items',
       'task_stakeholders', 'tasks', 'theme_stakeholders', 'themes',
       'tickets', 'people', 'settings',
@@ -384,6 +424,24 @@ export function writeState(db: Database, rawState: AppState): void {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [ticket.id, ticket.title, ticket.board, ticket.column, ticket.owner,
           ticket.dueDate, ticket.url, ticket.lastSyncedAt, ticket.manual ? 1 : 0],
+      );
+    }
+    const commentIds = new Set(state.ticketComments.map((c) => c.id));
+    for (const c of state.ticketComments) {
+      if (!ticketIds.has(c.ticketId)) continue;
+      db.run(
+        'INSERT INTO ticket_comments(id, ticket_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+        [c.id, c.ticketId, c.body, c.createdAt, c.updatedAt],
+      );
+    }
+    for (const a of state.ticketAttachments) {
+      if (!ticketIds.has(a.ticketId)) continue;
+      const bytes = base64ToBytes(a.dataBase64);
+      db.run(
+        `INSERT INTO ticket_attachments(id, ticket_id, comment_id, name, mime_type, size, data, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [a.id, a.ticketId, a.commentId && commentIds.has(a.commentId) ? a.commentId : null,
+          a.name, a.mimeType, bytes.length, bytes, a.createdAt],
       );
     }
     for (const t of state.tasks) {

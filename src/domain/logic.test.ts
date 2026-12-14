@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyStatusChange, backlogCoverage, divergences, emptyFilters, exportBackup,
-  filterTasks, importBackup, oneOnOneAgenda, parseTodoImport, taskAlerts, weeklyReport,
+  MAX_ATTACHMENT_BYTES, applyStatusChange, backlogCoverage, base64ToBytes, bytesToBase64,
+  deleteTicketComment, divergences, emptyFilters, exportBackup, filterTasks, importBackup,
+  makeTicketAttachment, mergeTicketSnapshots, oneOnOneAgenda, parseTodoImport, taskAlerts,
+  validateAttachmentSize, weeklyReport,
 } from './logic';
 import { AppState, Task, Theme, emptyState, nowIso, todayStr } from './types';
 import { parseTicketRef } from '../infra/businessmap';
@@ -114,5 +116,69 @@ describe('backup e importação To Do', () => {
     const agenda = oneOnOneAgenda(s, 'p1');
     expect(agenda).toContain('## Bloqueios');
     expect(agenda).toContain('## Decisões pendentes');
+  });
+});
+
+
+describe('comentários e anexos locais por ticket', () => {
+  const ticket = { id: '10', title: 'T10', board: 'B', column: 'Doing', owner: '', dueDate: '', url: '', lastSyncedAt: nowIso(), manual: false };
+  const withLocal = () => {
+    const direct = makeTicketAttachment({
+      ticketId: '10', name: 'direto.bin', mimeType: 'application/octet-stream',
+      bytes: new Uint8Array([0, 1, 2, 250, 255]),
+    });
+    const commented = makeTicketAttachment({
+      ticketId: '10', commentId: 'c1', name: 'evidencia.txt', mimeType: 'text/plain',
+      bytes: new TextEncoder().encode('evidência'),
+    });
+    return state({
+      tasks: [task('a', 'Com ticket', { ticketIds: ['10'] })],
+      tickets: [ticket],
+      ticketComments: [{
+        id: 'c1', ticketId: '10', body: 'Decisão registrada\nsegunda linha',
+        createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      }],
+      ticketAttachments: [direct, commented],
+    });
+  };
+
+  it('backup JSON novo preserva comentários e bytes; backup legado importa vazio', () => {
+    const s = withLocal();
+    const restored = importBackup(exportBackup(s));
+    expect(restored.ticketComments).toEqual(s.ticketComments);
+    expect(restored.ticketAttachments).toEqual(s.ticketAttachments);
+    expect([...base64ToBytes(restored.ticketAttachments[0]!.dataBase64)]).toEqual([0, 1, 2, 250, 255]);
+    const legacy = importBackup(JSON.stringify({
+      app: 'personal-ops-planner', schemaVersion: 1, themes: [], people: [], tasks: [],
+      tickets: [ticket], settings: s.settings,
+    }));
+    expect(legacy.ticketComments).toEqual([]);
+    expect(legacy.ticketAttachments).toEqual([]);
+  });
+
+  it('sincronizar retrato e desvincular tarefa preservam registro local', () => {
+    const s = withLocal();
+    const synced = mergeTicketSnapshots(s, [{ ...ticket, column: 'Done', title: 'Novo título' }]);
+    expect(synced.tickets[0]).toMatchObject({ column: 'Done', title: 'Novo título' });
+    expect(synced.ticketComments).toEqual(s.ticketComments);
+    expect(synced.ticketAttachments).toEqual(s.ticketAttachments);
+    const unlinked = { ...synced, tasks: synced.tasks.map((t) => ({ ...t, ticketIds: [] })) };
+    expect(unlinked.ticketComments).toHaveLength(1);
+    expect(unlinked.ticketAttachments).toHaveLength(2);
+  });
+
+  it('excluir comentário remove só seus anexos e busca encontra comentário/anexo', () => {
+    const s = withLocal();
+    expect(filterTasks(s, { ...emptyFilters, query: 'decisão registrada' })).toHaveLength(1);
+    expect(filterTasks(s, { ...emptyFilters, query: 'evidencia.txt' })).toHaveLength(1);
+    const after = deleteTicketComment(s, 'c1');
+    expect(after.ticketComments).toEqual([]);
+    expect(after.ticketAttachments.map((a) => a.name)).toEqual(['direto.bin']);
+  });
+
+  it('valida limite e round-trip base64 binário', () => {
+    expect(() => validateAttachmentSize('grande.zip', MAX_ATTACHMENT_BYTES + 1)).toThrow(/excede o limite/);
+    const bytes = new Uint8Array(256).map((_, i) => i);
+    expect(base64ToBytes(bytesToBase64(bytes))).toEqual(bytes);
   });
 });

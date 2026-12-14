@@ -19,7 +19,13 @@ import {
   isAbortError, pickExistingFile, pickNewFile, plannerTabLock, queryFilePermission,
   requestFilePermission,
 } from './infra/fileStore';
-import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap';
+import {
+  BUSINESSMAP_TLS_VERIFY_DISABLED_EVENT,
+  businessmapTlsVerifyDisabledSeen,
+  fetchTicket,
+  parseTicketRef,
+  searchTickets,
+} from './infra/businessmap';
 import TicketDetail from './ui/TicketDetail';
 
 type View = 'dashboard' | 'kanban' | 'hoje' | 'semana' | 'lista' | 'calendario'
@@ -991,12 +997,21 @@ function Businessmap({ state, setState, say, editTask, openTicket }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [manualRef, setManualRef] = useState('');
+  const [tlsVerifyDisabled, setTlsVerifyDisabled] = useState(businessmapTlsVerifyDisabledSeen);
   const [linkTaskId, setLinkTaskId] = useState('');
   const subdomain = state.settings.businessmapSubdomain;
   const cov = backlogCoverage(state);
   const divs = divergences(state);
   const unaccompanied = unaccompaniedTickets(state);
 
+  useEffect(() => {
+    const onTlsVerifyDisabled = () => setTlsVerifyDisabled(true);
+    window.addEventListener(BUSINESSMAP_TLS_VERIFY_DISABLED_EVENT, onTlsVerifyDisabled);
+    return () => window.removeEventListener(
+      BUSINESSMAP_TLS_VERIFY_DISABLED_EVENT,
+      onTlsVerifyDisabled,
+    );
+  }, []);
   useEffect(() => {
     void loadBusinessmapOAuth().then((credentials) => {
       if (!credentials) return;
@@ -1066,6 +1081,14 @@ function Businessmap({ state, setState, say, editTask, openTicket }: {
     <>
       <div className="banner info">Integração <b>somente leitura</b>: esta aplicação só faz consultas (GET).
         Ela nunca cria, move, comenta ou altera tickets no Businessmap. Comentários e anexos do detalhe do ticket são locais do planner.</div>
+      {tlsVerifyDisabled && (
+        <div className="banner danger" role="alert">
+          <b>Verificação TLS desativada localmente</b> (BUSINESSMAP_TLS_VERIFY=false no processo
+          dev/preview): vale só para o upstream Businessmap, nunca na homologação, mas traz risco
+          de interceptação (MITM) do Client Secret/token. Para desligar, remova a variável e
+          reinicie o servidor; prefira a CA corporativa quando possível.
+        </div>
+      )}
       {error && <div className="banner danger" role="alert">{error}</div>}
       <section className="card"><h2>Configuração local</h2>
         <div className="form">

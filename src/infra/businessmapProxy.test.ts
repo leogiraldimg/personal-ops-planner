@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   handleBusinessmapProxy,
+  normalizeBusinessmapSubdomainInput,
   resolveBusinessmapProxyTarget,
+  sanitizeUpstreamCause,
 } from '../../proxy/businessmap-proxy.mjs';
 
 const origin = 'https://personal-ops-planner-dev.pages.dev';
@@ -100,6 +102,73 @@ describe('encaminhamento do proxy Businessmap', () => {
       { headers: { Authorization: 'Bearer token-1', Origin: origin } },
     ), vi.fn(async () => { throw new Error('segredo-no-erro'); }) as typeof fetch);
     expect(response?.status).toBe(502);
-    await expect(response?.text()).resolves.not.toContain('segredo-no-erro');
+    const text = await response?.text();
+    expect(text).not.toContain('segredo-no-erro');
+    expect(JSON.parse(text!)).toMatchObject({ cause: 'UPSTREAM_FETCH_FAILED' });
+  });
+
+  it('devolve causa sanitizada da cadeia de erro do fetch', async () => {
+    const inner = Object.assign(new Error('getaddrinfo host-interno'), { code: 'ENOTFOUND' });
+    const outer = new TypeError('fetch failed', { cause: inner });
+    expect(sanitizeUpstreamCause(outer)).toBe('ENOTFOUND');
+    expect(sanitizeUpstreamCause(new AggregateError([
+      Object.assign(new Error('x'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }),
+    ]))).toBe('UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+    expect(sanitizeUpstreamCause(new Error('qualquer segredo'))).toBe('UPSTREAM_FETCH_FAILED');
+
+    const response = await handleBusinessmapProxy(new Request(
+      `${origin}/api/businessmap/minha-empresa/oauth/token`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Basic abc', Origin: origin },
+        body: 'grant_type=client_credentials',
+      },
+    ), vi.fn(async () => { throw outer; }) as typeof fetch);
+    expect(response?.status).toBe(502);
+    await expect(response?.json()).resolves.toMatchObject({
+      error: 'businessmap_proxy_upstream_unavailable',
+      cause: 'ENOTFOUND',
+    });
+  });
+
+  it('timeout upstream vira causa UPSTREAM_TIMEOUT', async () => {
+    const fetchFn = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+    }));
+    const response = await handleBusinessmapProxy(new Request(
+      `${origin}/api/businessmap/minha-empresa/api/v2/cards`,
+      { headers: { Authorization: 'Bearer token-1', Origin: origin } },
+    ), fetchFn as typeof fetch, { timeoutMs: 5 });
+    expect(response?.status).toBe(502);
+    await expect(response?.json()).resolves.toMatchObject({ cause: 'UPSTREAM_TIMEOUT' });
+    expect(fetchFn.mock.calls[0]![1]?.signal).toBeDefined();
+  });
+
+  it('redirect upstream não é seguido e vira diagnóstico sanitizado', async () => {
+    const response = await handleBusinessmapProxy(new Request(
+      `${origin}/api/businessmap/minha-empresa/oauth/token`,
+      {
+        method: 'POST',
+        headers: { Authorization: 'Basic abc', Origin: origin },
+        body: 'grant_type=client_credentials',
+      },
+    ), vi.fn(async () => new Response(null, {
+      status: 302,
+      headers: { Location: 'https://portal-interno.example/login' },
+    })) as typeof fetch);
+    expect(response?.status).toBe(502);
+    const text = await response?.text();
+    expect(text).not.toContain('portal-interno');
+    expect(JSON.parse(text!)).toMatchObject({
+      error: 'businessmap_proxy_upstream_redirect',
+      cause: 'HTTP_302',
+    });
+  });
+
+  it('normaliza URL completa do diagnóstico', () => {
+    expect(normalizeBusinessmapSubdomainInput('https://minha-empresa.businessmap.io/board'))
+      .toBe('minha-empresa');
   });
 });

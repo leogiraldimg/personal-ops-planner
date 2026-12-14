@@ -14,6 +14,10 @@
 const SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_TOKEN_BODY_BYTES = 4096;
+// Configuração de proxy corporativo vinda da UI: SOMENTE o middleware local
+// do Vite pode honrá-la. No worker Cloudflare/homologação o header é
+// rejeitado, para nunca virar open proxy nem aceitar senha de proxy pública.
+const CORPORATE_PROXY_HEADER = 'x-planner-corporate-proxy';
 
 const jsonError = (status, error, cause) => new Response(
   JSON.stringify(cause ? { error, cause } : { error }),
@@ -141,6 +145,14 @@ async function handleBusinessmapProxy(request, fetchFn = fetch, options = {}) {
   if (isCrossSite(request, url)) {
     return jsonError(403, 'businessmap_proxy_cross_site_forbidden');
   }
+  if (request.headers.has(CORPORATE_PROXY_HEADER)
+    && options.allowBrowserProxyConfig !== true) {
+    return jsonError(
+      400,
+      'businessmap_proxy_config_not_allowed',
+      'BUSINESSMAP_PROXY_CONFIG_INVALID',
+    );
+  }
   const target = resolveBusinessmapProxyTarget(request.method, url.pathname);
   if (!target.upstreamPath) return jsonError(target.status, target.error);
 
@@ -218,6 +230,7 @@ async function handleBusinessmapProxy(request, fetchFn = fetch, options = {}) {
 }
 
 export {
+  CORPORATE_PROXY_HEADER,
   handleBusinessmapProxy,
   normalizeBusinessmapSubdomainInput,
   resolveBusinessmapProxyTarget,

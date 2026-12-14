@@ -15,8 +15,8 @@ const SUBDOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_TOKEN_BODY_BYTES = 4096;
 
-const jsonError = (status, error) => new Response(
-  JSON.stringify({ error }),
+const jsonError = (status, error, cause) => new Response(
+  JSON.stringify(cause ? { error, cause } : { error }),
   {
     status,
     headers: {
@@ -26,6 +26,56 @@ const jsonError = (status, error) => new Response(
     },
   },
 );
+
+
+const SAFE_UPSTREAM_CAUSES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED',
+  'ETIMEDOUT', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'EPROTO',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET', 'UND_ERR_ABORTED', 'UND_ERR_DESTROYED', 'UND_ERR_CLOSED',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_PACKET_LENGTH_TOO_LONG',
+  'BUSINESSMAP_PROXY_CONFIG_INVALID', 'BUSINESSMAP_CA_CONFIG_INVALID', 'UPSTREAM_TIMEOUT', 'UPSTREAM_REDIRECT',
+]);
+
+/**
+ * Extrai somente um código de causa conhecido/sanitizado de um erro de fetch.
+ * Nunca devolve mensagem, stack, hostname interno ou qualquer valor bruto:
+ * a cadeia `cause` do undici/Node pode conter detalhes da rede corporativa.
+ */
+function sanitizeUpstreamCause(error) {
+  const queue = [error];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== 'object' || seen.has(current)) continue;
+    seen.add(current);
+    const code = typeof current.code === 'string' ? current.code : '';
+    if (SAFE_UPSTREAM_CAUSES.has(code)) return code;
+    if (current.name === 'TimeoutError' || current.name === 'AbortError') {
+      return 'UPSTREAM_TIMEOUT';
+    }
+    if (Array.isArray(current.errors)) queue.push(...current.errors);
+    if (current.cause) queue.push(current.cause);
+  }
+  return 'UPSTREAM_FETCH_FAILED';
+}
+
+/** Aceita subdomínio puro ou URL completa .businessmap.io/.kanbanize.com. */
+function normalizeBusinessmapSubdomainInput(input) {
+  const host = String(input ?? '').trim().toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#]/)[0]
+    .split('@').pop()
+    .split(':')[0];
+  for (const suffix of ['.businessmap.io', '.kanbanize.com']) {
+    if (host.endsWith(suffix)) return host.slice(0, -suffix.length);
+  }
+  return host;
+}
 
 /**
  * Valida a rota /api/businessmap/{subdomain}/... e devolve o destino no
@@ -85,7 +135,7 @@ function isCrossSite(request, url) {
  * Trata uma requisição do proxy. `fetchFn` é injetável para testes.
  * Retorna null quando a rota não é do proxy (para o worker servir assets).
  */
-async function handleBusinessmapProxy(request, fetchFn = fetch) {
+async function handleBusinessmapProxy(request, fetchFn = fetch, options = {}) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/businessmap/')) return null;
   if (isCrossSite(request, url)) {
@@ -116,6 +166,15 @@ async function handleBusinessmapProxy(request, fetchFn = fetch) {
   }
 
   const upstreamUrl = `https://${target.subdomain}.kanbanize.com${target.upstreamPath}${target.kind === 'api' ? url.search : ''}`;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 15_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   let upstream;
   try {
     upstream = await fetchFn(upstreamUrl, {
@@ -123,9 +182,27 @@ async function handleBusinessmapProxy(request, fetchFn = fetch) {
       headers,
       body,
       redirect: 'manual',
+      signal: controller.signal,
     });
-  } catch {
-    return jsonError(502, 'businessmap_proxy_upstream_unavailable');
+  } catch (error) {
+    return jsonError(
+      502,
+      'businessmap_proxy_upstream_unavailable',
+      timedOut ? 'UPSTREAM_TIMEOUT' : sanitizeUpstreamCause(error),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  // Não seguir redirect: além de o endpoint esperado responder diretamente,
+  // seguir Location poderia sair da allowlist (ex.: portal de login/proxy
+  // corporativo). O status vira diagnóstico sanitizado para o cliente.
+  if (upstream.status >= 300 && upstream.status < 400) {
+    return jsonError(
+      502,
+      'businessmap_proxy_upstream_redirect',
+      `HTTP_${upstream.status}`,
+    );
   }
 
   const responseHeaders = new Headers();
@@ -140,4 +217,9 @@ async function handleBusinessmapProxy(request, fetchFn = fetch) {
   });
 }
 
-export { handleBusinessmapProxy, resolveBusinessmapProxyTarget };
+export {
+  handleBusinessmapProxy,
+  normalizeBusinessmapSubdomainInput,
+  resolveBusinessmapProxyTarget,
+  sanitizeUpstreamCause,
+};

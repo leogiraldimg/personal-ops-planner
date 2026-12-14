@@ -22,14 +22,69 @@ import { fetchTicket, parseTicketRef, searchTickets } from './infra/businessmap'
 
 type View = 'dashboard' | 'kanban' | 'hoje' | 'semana' | 'lista' | 'calendario'
   | 'pessoas' | 'temas' | 'aguardando' | 'businessmap' | 'relatorios' | 'dados';
-const VIEWS: { id: View; label: string }[] = [
-  { id: 'dashboard', label: 'Dashboard' }, { id: 'kanban', label: 'Kanban' },
-  { id: 'hoje', label: 'Hoje' }, { id: 'semana', label: 'Semana' },
-  { id: 'lista', label: 'Lista' }, { id: 'calendario', label: 'Calendário' },
-  { id: 'aguardando', label: 'Aguardando terceiros' }, { id: 'pessoas', label: 'Pessoas' },
-  { id: 'temas', label: 'Temas e subtemas' }, { id: 'businessmap', label: 'Businessmap' },
-  { id: 'relatorios', label: 'Relatórios' }, { id: 'dados', label: 'Dados e configurações' },
+const VIEWS: { id: View; label: string; subtitle: string; mark: string }[] = [
+  { id: 'dashboard', label: 'Dashboard', subtitle: 'O panorama do dia, sem ruído.', mark: '01' },
+  { id: 'kanban', label: 'Kanban', subtitle: 'Fluxo, bloqueios e limite de WIP em uma tela.', mark: '02' },
+  { id: 'hoje', label: 'Hoje', subtitle: 'Prazos, cobranças e o que já está em movimento.', mark: '03' },
+  { id: 'semana', label: 'Semana', subtitle: 'Os próximos sete dias em ordem.', mark: '04' },
+  { id: 'lista', label: 'Lista', subtitle: 'Todas as tarefas, prontas para comparar.', mark: '05' },
+  { id: 'calendario', label: 'Calendário', subtitle: 'Prazos distribuídos pelo mês.', mark: '06' },
+  { id: 'aguardando', label: 'Aguardando terceiros', subtitle: 'Follow-ups e dependências que pedem cobrança.', mark: '07' },
+  { id: 'pessoas', label: 'Pessoas', subtitle: 'Carga, atrasos e pautas de 1:1.', mark: '08' },
+  { id: 'temas', label: 'Temas e subtemas', subtitle: 'A estrutura viva das suas frentes.', mark: '09' },
+  { id: 'businessmap', label: 'Businessmap', subtitle: 'Backlog oficial vinculado, somente leitura.', mark: '10' },
+  { id: 'relatorios', label: 'Relatórios', subtitle: 'Resumo semanal pronto para compartilhar.', mark: '11' },
+  { id: 'dados', label: 'Dados e configurações', subtitle: 'Arquivo SQLite, backups e importações.', mark: '12' },
 ];
+
+/** Marca original: sol listrado e palmeiras em SVG inline (sem assets externos). */
+function BrandMark() {
+  return (
+    <svg className="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="brand-sun" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ffe29a" /><stop offset="48%" stopColor="#ff8fb2" />
+          <stop offset="100%" stopColor="#e84393" />
+        </linearGradient>
+        <clipPath id="brand-clip"><rect x="2" y="2" width="60" height="60" rx="16" /></clipPath>
+      </defs>
+      <g clipPath="url(#brand-clip)">
+        <rect width="64" height="64" fill="#172554" />
+        <circle cx="32" cy="31" r="17" fill="url(#brand-sun)" />
+        <path d="M12 34h40M9 40h46M6 47h52" stroke="#172554" strokeWidth="3" />
+        <path d="M8 64c8-8 17-11 26-9 8 2 14 5 22 9Z" fill="#062f3a" />
+        <path d="M15 64c1-13 4-22 10-29M25 35c-6-5-12-6-17-3M25 35c-2-7-7-11-13-12M25 35c3-7 9-10 15-9M25 35c7-3 13-2 17 3" fill="none" stroke="#03151f" strokeWidth="3.4" strokeLinecap="round" />
+        <path d="M52 64c-1-10-3-17-7-22M45 42c-5-4-10-5-14-3M45 42c3-5 8-7 13-6" fill="none" stroke="#03151f" strokeWidth="3" strokeLinecap="round" />
+      </g>
+    </svg>
+  );
+}
+
+function SunsetScene() {
+  return (
+    <svg className="sunset-scene" viewBox="0 0 720 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="gate-sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1e1b4b" /><stop offset="42%" stopColor="#6d28d9" />
+          <stop offset="72%" stopColor="#db2777" /><stop offset="100%" stopColor="#fb923c" />
+        </linearGradient>
+        <linearGradient id="gate-sun" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#fff7ae" /><stop offset="55%" stopColor="#ffb86b" />
+          <stop offset="100%" stopColor="#ff4f9a" />
+        </linearGradient>
+      </defs>
+      <rect width="720" height="300" fill="url(#gate-sky)" />
+      <circle cx="360" cy="178" r="96" fill="url(#gate-sun)" />
+      <path d="M238 184h244M228 202h264M218 222h284M205 246h310" stroke="#3b0764" strokeWidth="7" opacity=".72" />
+      <path d="M0 252h720v48H0Z" fill="#082f3a" />
+      <path d="M0 252h720M70 300l150-48M220 300l90-48M360 300v-48M500 300l-90-48M650 300l-150-48M0 272h720M0 288h720" stroke="#22d3ee" strokeWidth="1.4" opacity=".5" />
+      <g fill="none" stroke="#020617" strokeLinecap="round">
+        <path d="M92 300c4-70 15-118 38-151M130 149c-28-22-58-25-86-12M130 149c-10-32-34-52-64-56M130 149c14-30 42-45 74-42M130 149c32-14 62-10 84 10M130 149c28 2 48 16 58 38" strokeWidth="10" />
+        <path d="M638 300c-4-58-13-98-32-126M606 174c-24-18-50-21-74-10M606 174c12-26 36-39 64-36M606 174c27-12 53-8 72 9" strokeWidth="9" />
+      </g>
+    </svg>
+  );
+}
 
 const newTask = (patch: Partial<Task> = {}): Task => {
   const at = nowIso();
@@ -328,6 +383,8 @@ export default function App() {
   }
 
   const planner = plannerRef.current;
+  const currentView = VIEWS.find((v) => v.id === view);
+  const saveStateClass = planner?.manual ? 'manual' : saveStatus.kind;
   const saveLabel = planner?.manual
     ? 'Modo manual: baixe o .sqlite para persistir'
     : saveStatus.kind === 'saving' ? 'Salvando no arquivo…'
@@ -338,31 +395,47 @@ export default function App() {
   return (
     <div className="layout">
       <aside className="sidebar">
-        <div className="brand">Personal Ops Planner<small>Local-first · sem backend</small></div>
+        <div className="brand"><BrandMark /><span>Personal Ops Planner<small>Local-first · sem backend</small></span></div>
         <nav className="nav" aria-label="Visões">
           {VIEWS.map((v) => (
-            <button key={v.id} className={view === v.id ? 'active' : ''} onClick={() => setView(v.id)}>
-              {v.label}
+            <button key={v.id} className={view === v.id ? 'active' : ''}
+              aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>
+              <span className="nav-mark" aria-hidden="true">{v.mark}</span><span>{v.label}</span>
             </button>
           ))}
         </nav>
-        <p className="hint">
-          {planner?.manual
-            ? '⚠️ Sem arquivo no disco: baixe o .sqlite em Dados e configurações para não perder alterações.'
-            : <>Arquivo: <b>{planner?.fileName}</b><br />{saveLabel}</>}
-        </p>
+        <div className={`file-status ${saveStateClass}`} role="status" aria-live="polite">
+          <span className="status-dot" aria-hidden="true" />
+          <span>
+            <b>{planner?.manual ? 'Modo manual' : saveLabel}</b>
+            <small>{planner?.manual
+              ? 'Baixe o .sqlite em Dados para não perder alterações.'
+              : planner?.fileName}</small>
+          </span>
+        </div>
       </aside>
       <main>
         <div className="topbar">
-          <h1>{VIEWS.find((v) => v.id === view)?.label}</h1>
+          <div className="page-heading">
+            <span className="eyebrow">Personal Ops · {currentView?.mark}</span>
+            <h1>{currentView?.label}</h1>
+            <p>{currentView?.subtitle}</p>
+          </div>
           <form className="quick" onSubmit={(e) => { e.preventDefault(); quickCapture(); }}>
-            <input aria-label="Captura rápida" placeholder="Captura rápida: digite e pressione Enter"
+            <label className="quick-label" htmlFor="quick-capture">Captura rápida</label>
+            <input id="quick-capture" aria-label="Captura rápida" placeholder="Digite uma tarefa e pressione Enter"
               value={quick} onChange={(e) => setQuick(e.target.value)} />
+            <kbd aria-hidden="true">Enter</kbd>
             <button className="btn warn" type="submit">Capturar</button>
           </form>
-          <button className="btn" onClick={() => setEditingTask(newTask())}>Nova tarefa</button>
+          <button className="btn new-task" onClick={() => setEditingTask(newTask())}>+ Nova tarefa</button>
         </div>
-        {notice && <div className="banner info" role="status">{notice}</div>}
+        {notice && (
+          <div className="banner info notice" role="status">
+            <span>{notice}</span>
+            <button type="button" aria-label="Fechar aviso" onClick={() => setNotice('')}>×</button>
+          </div>
+        )}
         {['kanban', 'hoje', 'semana', 'lista', 'calendario', 'aguardando'].includes(view) && (
           <FilterBar state={state} filters={filters} setFilters={setFilters} count={filtered.length} />
         )}
@@ -437,10 +510,12 @@ function FileGate(props: {
     : 0;
   return (
     <main className="gate">
+      <SunsetScene />
       <section className="card gate-card">
-        <div className="brand" style={{ color: 'var(--navy2)' }}>
-          Personal Ops Planner<small style={{ color: 'var(--muted)' }}>SQLite em arquivo no disco</small>
+        <div className="brand gate-brand">
+          <BrandMark /><span>Personal Ops Planner<small>SQLite em arquivo no disco</small></span>
         </div>
+        <p className="gate-kicker">Seu arquivo. Seu ritmo. Nenhuma nuvem no caminho.</p>
         {props.phase === 'checking' && <p>Abrindo seu arquivo de dados…</p>}
         {props.phase === 'opening' && <p>Abrindo o arquivo e carregando o banco SQLite…</p>}
         {props.phase === 'locked' && (
@@ -512,8 +587,13 @@ function FilterBar({ state, filters, setFilters, count }: {
 }) {
   const set = (patch: Partial<Filters>) => setFilters({ ...filters, ...patch });
   const roots = state.themes.filter((t) => !t.parentId && !t.archived);
+  const hasFilters = Object.values(filters).some(Boolean);
   return (
     <div className="filters" role="search">
+      <div className="filters-heading">
+        <b>Refinar visão</b><span>{count} tarefa(s)</span>
+        {hasFilters && <button type="button" onClick={() => setFilters(emptyFilters)}>Limpar filtros</button>}
+      </div>
       <input aria-label="Buscar" placeholder={`Buscar (${count} tarefas)`} value={filters.query}
         onChange={(e) => set({ query: e.target.value })} />
       <select aria-label="Tema" value={filters.themeId} onChange={(e) => set({ themeId: e.target.value })}>
@@ -556,21 +636,29 @@ function TaskCard({ state, task, openTask, move }: {
   const alerts = taskAlerts(task, state.settings.staleDays);
   const theme = themeById(state, task.themeId);
   return (
-    <article className="task" draggable={!!move}
-      style={{ borderLeftColor: theme?.color ?? '#9db6d4' }}
-      onDragStart={(e) => e.dataTransfer.setData('text/plain', task.id)}>
+    <article className={`task priority-${task.priority} status-${task.status}`} draggable={!!move}
+      style={{ borderLeftColor: theme?.color ?? '#7c3aed' }}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', task.id);
+        e.dataTransfer.effectAllowed = 'move';
+        e.currentTarget.classList.add('dragging');
+      }}
+      onDragEnd={(e) => e.currentTarget.classList.remove('dragging')}>
       <div className="title">
-        <button onClick={() => openTask(task)} style={{ background: 'none', border: 0, padding: 0, fontWeight: 700, textAlign: 'left' }}>
-          {task.title}
-        </button>
+        <button className="task-title" onClick={() => openTask(task)}>{task.title}</button>
       </div>
-      <div className="muted">{themePath(state, task.themeId)}
+      <div className="task-meta">{themePath(state, task.themeId)}
         {task.ownerId ? ` · ${personById(state, task.ownerId)?.name ?? ''}` : ''}
         {task.dueDate ? ` · prazo ${fmtDate(task.dueDate)}` : ''}</div>
-      {task.nextStep && <div className="muted">Próximo: {task.nextStep}</div>}
+      {task.nextStep && <div className="next-step"><span>Próximo passo</span>{task.nextStep}</div>}
+      {task.status === 'bloqueado' && task.blockedReason && (
+        <div className="blocked-reason"><span>Bloqueio</span>{task.blockedReason}</div>
+      )}
       <div className="badges">
         <span className="badge">{TYPE_LABELS[task.type]}</span>
-        <span className={`badge ${task.priority === 'critica' || task.priority === 'alta' ? 'warn' : ''}`}>{PRIORITY_LABELS[task.priority]}</span>
+        <span className={`badge priority-badge ${task.priority === 'critica' ? 'danger' : task.priority === 'alta' ? 'warn' : ''}`}>
+          {task.priority === 'critica' ? '◆ ' : task.priority === 'alta' ? '▲ ' : ''}{PRIORITY_LABELS[task.priority]}
+        </span>
         {task.ticketIds.map((id) => <span key={id} className="badge ok">BM #{id}</span>)}
         {task.recurrence !== 'nenhuma' && <span className="badge">↻ {task.recurrence}</span>}
         {alerts.map((a) => <span key={a.kind} className="badge danger">{a.label}</span>)}
@@ -628,7 +716,7 @@ function Dashboard({ state, alerts, go, openTask }: {
             const scope = themeScopeIds(state, theme.id);
             const tasks = open.filter((t) => t.themeId && scope.includes(t.themeId));
             return (
-              <p key={theme.id}><span className="dot" style={{ background: theme.color }} />
+              <p className="health-row" key={theme.id}><span className="dot" style={{ background: theme.color }} />
                 <b>{theme.name}</b> — <span className={`health-${theme.health}`}>● {theme.health}</span>
                 {' '}· {tasks.length} abertas · {tasks.filter((t) => t.dueDate && t.dueDate < today).length} atrasadas
                 {' '}· {tasks.filter((t) => t.status === 'bloqueado').length} bloqueadas</p>
@@ -636,7 +724,7 @@ function Dashboard({ state, alerts, go, openTask }: {
           })}
       </section>
       <section className="card"><h2>Precisa de atenção</h2>
-        {alertTasks.length === 0 ? <p className="muted">Nenhum alerta ativo. 🎉</p>
+        {alertTasks.length === 0 ? <p className="muted">Nenhum alerta ativo. Horizonte limpo.</p>
           : alertTasks.slice(0, 20).map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} />)}
       </section>
     </>
@@ -666,7 +754,7 @@ function Kanban({ state, tasks, move, openTask }: {
               <h3>{col.label}<span className={`wip ${exceeded ? 'exceeded' : ''}`}>
                 {colTasks.length}{col.id === 'em-andamento' ? `/${state.settings.wipLimit}` : ''}</span></h3>
               {colTasks.map((t) => <TaskCard key={t.id} state={state} task={t} openTask={openTask} move={move} />)}
-              {colTasks.length === 0 && <p className="muted">Vazio</p>}
+              {colTasks.length === 0 && <p className="column-empty">Nenhuma tarefa aqui.<span>Solte um card nesta coluna.</span></p>}
             </section>
           );
         })}
@@ -716,8 +804,9 @@ function TaskTable({ state, tasks, openTask }: { state: AppState; tasks: Task[];
         {tasks.map((t) => (
           <tr key={t.id} className="clickable" onClick={() => openTask(t)} tabIndex={0}
             onKeyDown={(e) => { if (e.key === 'Enter') openTask(t); }}>
-            <td><b>{t.title}</b>{t.nextStep && <div className="muted">Próximo: {t.nextStep}</div>}</td>
-            <td>{statusLabel(t.status)}</td><td>{themePath(state, t.themeId)}</td>
+            <td><b>{t.title}</b>{t.nextStep && <div className="muted">Próximo: {t.nextStep}</div>}
+              <div className="badges"><span className={`badge ${t.priority === 'critica' ? 'danger' : t.priority === 'alta' ? 'warn' : ''}`}>{PRIORITY_LABELS[t.priority]}</span></div></td>
+            <td><span className="badge status-badge">{statusLabel(t.status)}</span></td><td>{themePath(state, t.themeId)}</td>
             <td>{personById(state, t.ownerId)?.name ?? '—'}</td>
             <td>{fmtDate(t.dueDate)}</td><td>{fmtDate(t.checkInDate)}</td>
             <td>{t.ticketIds.map((id) => `#${id}`).join(', ') || '—'}</td>
@@ -747,9 +836,12 @@ function Calendar({ state, tasks, openTask }: { state: AppState; tasks: Task[]; 
         <button className="btn secondary small" onClick={() => setOffset(0)}>Hoje</button>
         <button className="btn secondary small" onClick={() => setOffset(offset + 1)}>Próximo mês →</button>
       </div>
-      <div className="calendar" style={{ marginTop: 14 }}>
+      <div className="calendar-weekdays" aria-hidden="true">
+        {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((d) => <span key={d}>{d}</span>)}
+      </div>
+      <div className="calendar">
         {cells.map((day, i) => (
-          <div key={i} className={`cal-day ${day === todayStr() ? 'today' : ''}`}>
+          <div key={i} className={`cal-day ${day === todayStr() ? 'today' : ''} ${day ? '' : 'outside'}`}>
             {day && <><span className="d">{Number(day.slice(8))}</span>
               {tasks.filter((t) => t.dueDate === day).map((t) => (
                 <button key={t.id} onClick={() => openTask(t)} title={t.title}>
@@ -785,7 +877,10 @@ function People({ state, edit, openTask, say }: {
             <section key={p.id} className="card">
               <h2>{p.name}{p.archived ? ' (arquivada)' : ''}</h2>
               <p className="muted">{p.role}{p.email ? ` · ${p.email}` : ''}</p>
-              <p>{st.open} abertas · {st.overdue} atrasadas · {st.blocked} bloqueadas · {st.stale} sem atualização</p>
+              <div className="person-stats" aria-label={`Resumo de ${p.name}`}>
+                <span><b>{st.open}</b> abertas</span><span><b>{st.overdue}</b> atrasadas</span>
+                <span><b>{st.blocked}</b> bloqueadas</span><span><b>{st.stale}</b> sem atualização</span>
+              </div>
               <div className="actions">
                 <button className="btn secondary small" onClick={() => edit(p)}>Editar</button>
                 <button className="btn secondary small" onClick={() => setAgendaFor(agendaFor === p.id ? '' : p.id)}>Pauta de 1:1</button>
@@ -1195,7 +1290,10 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
   return (
     <div className="modal-backdrop" onClick={close}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
-        <h2>{title}</h2>{children}
+        <div className="modal-heading"><h2>{title}</h2>
+          <button type="button" className="modal-close" aria-label="Fechar" onClick={close}>×</button>
+        </div>
+        {children}
       </div>
     </div>
   );
@@ -1205,7 +1303,7 @@ function PeopleChecks({ state, value, onChange, label }: {
 }) {
   const people = state.people.filter((p) => !p.archived || value.includes(p.id));
   return (
-    <fieldset style={{ border: '1px solid var(--border)', borderRadius: 9 }}>
+    <fieldset className="people-checks">
       <legend className="muted">{label}</legend>
       {people.length === 0 && <span className="muted">Nenhuma pessoa cadastrada.</span>}
       {people.map((p) => (

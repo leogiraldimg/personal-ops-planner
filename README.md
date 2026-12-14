@@ -128,3 +128,21 @@ domínio, pois o cliente está isolado em `src/infra/businessmap.ts`.
 
 Veja também [docs/requisitos.md](docs/requisitos.md) e
 [docs/arquitetura.md](docs/arquitetura.md).
+
+## Direção visual e acessibilidade
+
+A interface usa uma identidade original de **neon tropical contemporâneo**,
+inspirada apenas na linguagem visual dos anos 80 associada a Miami: pôr do sol
+listrado, céu roxo, azul-petróleo, rosa/ciano neon, tons pastel, palmeiras em
+silhueta e grid retrô sutil. Não há logos, artes, fontes proprietárias,
+personagens ou assets de franquias; marca, cena inicial e favicon são SVG/CSS
+originais e locais, preservando o funcionamento offline do HTML único.
+
+Para continuar adequada ao trabalho diário, a expressão visual fica concentrada
+na sidebar, cabeçalho, tela inicial, ações primárias e destaques. Áreas de
+leitura, formulários, tabelas e cards usam superfícies claras com texto escuro,
+hierarquia tipográfica clara e estados reforçados por texto/ícone além da cor.
+A navegação indica a visão ativa, o estado do arquivo/salvamento permanece
+visível na sidebar, o Kanban sinaliza arraste e coluna de destino, e todos os
+controles têm foco visível. O layout é responsivo para desktop, tablet e
+celular e respeita `prefers-reduced-motion`.

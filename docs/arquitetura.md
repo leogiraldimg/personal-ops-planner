@@ -70,3 +70,37 @@ por uma fila serializada com coalescência, com indicador de estado na UI.
   sobrescrever — a última gravação vence.
 - Arquivo inválido, de outra aplicação ou corrompido é recusado sem
   sobrescrever nada.
+
+## ADR-0003 — Identidade visual neon tropical sem assets externos
+
+### Decisão
+
+Adotar uma identidade original de neon tropical contemporâneo inspirada apenas
+na linguagem visual dos anos 80: pôr do sol, céu roxo/azul-petróleo, neon
+rosa/ciano, pastel, palmeiras em silhueta e grid retrô. Marca, cena da tela
+inicial e favicon são SVG inline/data URI originais; gradientes, grid e brilhos
+são CSS local. Nenhuma fonte, imagem ou biblioteca visual externa é carregada,
+para preservar o build de HTML único offline.
+
+A intensidade visual é maior no shell e nos pontos de orientação (sidebar,
+cabeçalho, gate do arquivo, ação primária e estado ativo). Conteúdo operacional
+usa superfícies claras/pastel, texto escuro e espaçamento consistente, evitando
+neon sobre áreas densas de leitura.
+
+### Acessibilidade e UX
+
+- Contraste AA como meta para textos principais e controles.
+- Foco de teclado sempre visível, com contorno e halo.
+- Estados de prioridade, saúde, alerta, salvamento e navegação não dependem
+  somente de cor: usam texto, símbolos, posição e `aria-current`/`aria-live`
+  quando aplicável.
+- Captura rápida destacada no cabeçalho; arquivo e salvamento sempre visíveis.
+- Kanban com feedback de card arrastado e coluna de destino, mantendo o seletor
+  de status para operação por teclado.
+- Layout responsivo e respeito a `prefers-reduced-motion` e `forced-colors`.
+
+### Consequências
+
+- A identidade não reproduz marcas, artes ou personagens de terceiros.
+- Mudanças visuais ficam concentradas em `src/styles.css`, com ajustes
+  semânticos pontuais em `src/App.tsx`, sem alterar domínio ou persistência.

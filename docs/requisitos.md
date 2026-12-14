@@ -79,3 +79,17 @@
 - Uso multiusuário ou atualização compartilhada pelo time.
 - Escrita no Businessmap.
 - Backend, sincronização entre dispositivos e banco remoto.
+
+## UX/UI e acessibilidade
+
+- Identidade visual original neon tropical anos 80, sem assets de franquias e
+  sem fontes/imagens externas, compatível com o HTML único offline.
+- Ferramenta de trabalho legível: superfícies claras nas áreas densas,
+  contraste AA nos textos principais, hierarquia clara e foco visível.
+- Navegação ativa evidente, captura rápida destacada e estado do arquivo/
+  salvamento sempre compreensível.
+- Feedback de hover, foco, arraste e coluna de destino no Kanban; operação por
+  teclado preservada.
+- Estados não dependem somente de cor.
+- Responsivo para desktop, tablet e celular; respeita
+  `prefers-reduced-motion`.

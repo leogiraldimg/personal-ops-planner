@@ -1,10 +1,16 @@
 import { AppState } from '../domain/types';
 import { migrateState } from '../domain/logic';
+import {
+  CorporateProxySettings,
+  createCorporateProxySettingsStore,
+} from './proxySettings';
 
 /**
  * IndexedDB guarda SOMENTE:
  * - "file-handle": FileSystemFileHandle do .sqlite escolhido (para reabrir);
  * - "businessmap-oauth": Client ID/secret OAuth, separados e NUNCA exportados;
+ * - "corporate-proxy-settings": HTTP/HTTPS/NO_PROXY da UI (pode conter senha
+ *   de proxy), separado e NUNCA exportado;
  * - "state": estado legado da versão anterior, apenas para migração única.
  * Os dados da aplicação vivem no arquivo SQLite no disco.
  */
@@ -100,3 +106,17 @@ export async function clearBusinessmapOAuth(): Promise<void> {
     kvDelete(LEGACY_BUSINESSMAP_KEY),
   ]);
 }
+
+const corporateProxyStore = createCorporateProxySettingsStore({
+  get: (key) => kvGet(key),
+  set: (key, value) => kvSet(key, value),
+  delete: (key) => kvDelete(key),
+});
+
+export const loadCorporateProxySettings = (): Promise<CorporateProxySettings | null> =>
+  corporateProxyStore.load().catch(() => null);
+export const saveCorporateProxySettings = (
+  settings: CorporateProxySettings,
+): Promise<void> => corporateProxyStore.save(settings);
+export const clearCorporateProxySettings = (): Promise<void> =>
+  corporateProxyStore.clear();

@@ -11,9 +11,19 @@ import {
   themePath, themeScopeIds, unaccompaniedTickets, weeklyReport, ImportedTask,
 } from './domain/logic';
 import {
-  clearBusinessmapOAuth, clearFileHandle, clearLegacyState, loadBusinessmapOAuth,
-  loadFileHandle, loadLegacyState, saveBusinessmapOAuth, saveFileHandle,
+  clearBusinessmapOAuth, clearCorporateProxySettings, clearFileHandle, clearLegacyState,
+  loadBusinessmapOAuth, loadCorporateProxySettings,
+  loadFileHandle, loadLegacyState, saveBusinessmapOAuth, saveCorporateProxySettings,
+  saveFileHandle,
 } from './infra/db';
+import {
+  CorporateProxySettings,
+  emptyCorporateProxySettings,
+  hasCorporateProxySettings,
+  isLocalPlannerOrigin,
+  maskCorporateProxySettings,
+  mergeCorporateProxyDraft,
+} from './infra/proxySettings';
 import {
   FILE_NAME, PlannerFile, PlannerFileHandle, describeFileError, fileAccessSupported,
   isAbortError, pickExistingFile, pickNewFile, plannerTabLock, queryFilePermission,
@@ -25,6 +35,7 @@ import {
   fetchTicket,
   parseTicketRef,
   searchTickets,
+  testBusinessmapConnection,
 } from './infra/businessmap';
 import TicketDetail from './ui/TicketDetail';
 
@@ -1128,7 +1139,7 @@ function Businessmap({ state, setState, say, editTask, openTicket }: {
           e do repositório; o access token fica apenas em memória e é renovado automaticamente.
           Não cadastre um Client Secret real no ambiente público de homologação. A consulta passa por um proxy
           same-origin restrito (dev/preview local ou homologação), porque o Businessmap bloqueia chamadas diretas
-          do navegador por CORS; abrindo o HTML único via file:// a integração não funciona e resta o vínculo manual.</p>
+          do navegador por CORS; abrindo o HTML único via file:// a integração não funciona e resta o vínculo manual. Proxy corporativo (HTTP_PROXY/HTTPS_PROXY/NO_PROXY) pode ser configurado em Dados e configurações, só no planner local.</p>
       </section>
 
       <section className="card"><h2>Buscar tickets</h2>
@@ -1229,6 +1240,21 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
   const [preview, setPreview] = useState<ImportedTask[]>([]);
   const [createThemes, setCreateThemes] = useState(true);
   const [error, setError] = useState('');
+  const [savedProxy, setSavedProxy] = useState<CorporateProxySettings | null>(null);
+  const [proxyDraft, setProxyDraft] = useState<CorporateProxySettings>(emptyCorporateProxySettings);
+  const [proxyTestSubdomain, setProxyTestSubdomain] = useState(state.settings.businessmapSubdomain);
+  const [proxyTestResult, setProxyTestResult] = useState('');
+  const [proxyTestOk, setProxyTestOk] = useState<boolean | null>(null);
+  const [proxyBusy, setProxyBusy] = useState(false);
+  const localOrigin = typeof location !== 'undefined'
+    && isLocalPlannerOrigin(location.protocol, location.hostname);
+  const fileOrigin = typeof location !== 'undefined' && location.protocol === 'file:';
+  useEffect(() => {
+    void loadCorporateProxySettings().then((settings) => {
+      setSavedProxy(settings);
+      if (settings) setProxyDraft(maskCorporateProxySettings(settings));
+    }).catch(() => undefined);
+  }, []);
   const readFile = (file: File, cb: (text: string) => void) => { void file.text().then(cb); };
 
   const doImportTodo = () => {
@@ -1269,6 +1295,109 @@ function DataView({ state, setState, say, fileName, manual, saveLabel, exportSql
               onChange={(e) => setState((s) => ({ ...s, settings: { ...s.settings, staleDays: Math.max(1, Number(e.target.value) || 1) } }))} />
           </label>
         </div>
+      </section>
+
+      <section className="card"><h2>Proxy corporativo (Businessmap)</h2>
+        {!localOrigin && (
+          <div className="banner danger" role="alert">
+            {fileOrigin
+              ? 'Abrindo via file:// não há proxy local: a integração Businessmap e esta configuração não funcionam. Rode com npm run dev/preview.'
+              : 'Esta configuração só funciona no planner local (npm run dev/preview). Na homologação pública ela é rejeitada: não cadastre senha de proxy neste ambiente.'}
+          </div>
+        )}
+        <p className="muted">
+          {hasCorporateProxySettings(savedProxy)
+            ? <>Estado: <b>configuração salva neste navegador</b> — ela prevalece sobre as variáveis
+              de ambiente do processo local. Limpar volta a usar o ambiente.</>
+            : <>Estado: <b>sem configuração salva</b> — usando as variáveis de ambiente do processo
+              local (HTTP_PROXY/HTTPS_PROXY/NO_PROXY), se houver.</>}
+          {' '}A senha de proxy salva nunca é reexibida integralmente; para trocar host/porta
+          mantendo a senha, edite a URL deixando a máscara. Limpar um campo e salvar remove só ele.
+        </p>
+        <div className="form">
+          <label>HTTP_PROXY
+            <input autoComplete="off" spellCheck={false} disabled={!localOrigin}
+              placeholder="ex.: http://proxy.empresa:8080"
+              value={proxyDraft.httpProxy}
+              onChange={(e) => setProxyDraft((d) => ({ ...d, httpProxy: e.target.value }))} />
+          </label>
+          <label>HTTPS_PROXY
+            <input autoComplete="off" spellCheck={false} disabled={!localOrigin}
+              placeholder="ex.: http://proxy.empresa:8080 ou http://usuario:senha@proxy.empresa:8080"
+              value={proxyDraft.httpsProxy}
+              onChange={(e) => setProxyDraft((d) => ({ ...d, httpsProxy: e.target.value }))} />
+          </label>
+          <label>NO_PROXY
+            <input autoComplete="off" spellCheck={false} disabled={!localOrigin}
+              placeholder="ex.: localhost,127.0.0.1,.empresa.local"
+              value={proxyDraft.noProxy}
+              onChange={(e) => setProxyDraft((d) => ({ ...d, noProxy: e.target.value }))} />
+          </label>
+          <label>Subdomínio para o teste de conexão
+            <input autoComplete="off" spellCheck={false} disabled={!localOrigin}
+              placeholder="ex.: minha-empresa (configure também na aba Businessmap)"
+              value={proxyTestSubdomain}
+              onChange={(e) => setProxyTestSubdomain(e.target.value)} />
+          </label>
+        </div>
+        <div className="actions">
+          <button className="btn" disabled={!localOrigin || proxyBusy} onClick={() => {
+            void (async () => {
+              try {
+                const merged = mergeCorporateProxyDraft(proxyDraft, savedProxy);
+                if (!hasCorporateProxySettings(merged)) {
+                  await clearCorporateProxySettings();
+                  setSavedProxy(null);
+                  setProxyDraft(emptyCorporateProxySettings());
+                  say('Proxy corporativo limpo; voltando às variáveis de ambiente locais.');
+                  return;
+                }
+                await saveCorporateProxySettings(merged);
+                setSavedProxy(merged);
+                setProxyDraft(maskCorporateProxySettings(merged));
+                setError('');
+                say('Proxy corporativo salvo localmente (fora do SQLite e dos backups).');
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Configuração de proxy inválida.');
+              }
+            })();
+          }}>Salvar proxy</button>
+          <button className="btn secondary" disabled={!localOrigin || proxyBusy || !proxyTestSubdomain.trim()}
+            onClick={() => {
+              void (async () => {
+                setProxyBusy(true); setProxyTestResult(''); setProxyTestOk(null);
+                try {
+                  const merged = mergeCorporateProxyDraft(proxyDraft, savedProxy);
+                  const result = await testBusinessmapConnection(proxyTestSubdomain, {
+                    corporateProxy: hasCorporateProxySettings(merged) ? merged : null,
+                  });
+                  setProxyTestOk(result.ok);
+                  setProxyTestResult(result.message);
+                } catch (err) {
+                  setProxyTestOk(false);
+                  setProxyTestResult(err instanceof Error ? err.message : 'Falha no teste de conexão.');
+                } finally { setProxyBusy(false); }
+              })();
+            }}>{proxyBusy ? 'Testando…' : 'Testar conexão'}</button>
+          <button className="btn danger" disabled={!localOrigin || proxyBusy} onClick={() => {
+            void clearCorporateProxySettings().then(() => {
+              setSavedProxy(null);
+              setProxyDraft(emptyCorporateProxySettings());
+              setProxyTestResult(''); setProxyTestOk(null);
+              say('Proxy corporativo removido; voltando às variáveis de ambiente locais.');
+            }).catch(() => setError('Não foi possível remover o proxy corporativo.'));
+          }}>Remover/limpar proxy</button>
+        </div>
+        {proxyTestResult && (
+          <div className={`banner ${proxyTestOk ? 'info' : 'danger'}`} role="status">
+            {proxyTestResult}
+          </div>
+        )}
+        <p className="muted">Guardado somente no IndexedDB deste navegador, em registro separado:
+          nunca entra no SQLite, no backup JSON, no repositório nem em logs. O teste usa credenciais
+          falsas (401 invalid_client é o sucesso esperado) e nunca o Client Secret real.
+          Somente proxies http/https são suportados; arquivo PAC e autenticação integrada
+          NTLM/Kerberos não são interpretados automaticamente.</p>
       </section>
 
       <section className="card"><h2>Arquivo SQLite no disco</h2>

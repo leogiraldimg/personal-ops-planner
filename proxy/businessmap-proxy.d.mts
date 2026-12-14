@@ -14,4 +14,9 @@ export declare function resolveBusinessmapProxyTarget(
 export declare function handleBusinessmapProxy(
   request: Request,
   fetchFn?: typeof fetch,
+  options?: { timeoutMs?: number },
 ): Promise<Response | null>;
+
+export declare function normalizeBusinessmapSubdomainInput(input: string): string;
+
+export declare function sanitizeUpstreamCause(error: unknown): string;

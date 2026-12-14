@@ -29,6 +29,29 @@ interface CachedToken {
 
 const TOKEN_EXPIRY_MARGIN_MS = 60_000;
 
+/** Evento para a UI avisar quando o proxy local está com verify=false. */
+export const BUSINESSMAP_TLS_VERIFY_DISABLED_EVENT = 'businessmap-tls-verify-disabled';
+const TLS_VERIFY_DISABLED_STORAGE_KEY = 'businessmap-tls-verify-disabled';
+
+export function businessmapTlsVerifyDisabledSeen(): boolean {
+  try {
+    return typeof sessionStorage !== 'undefined'
+      && sessionStorage.getItem(TLS_VERIFY_DISABLED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function noteTlsVerifyHeader(res: Response): void {
+  if (res.headers.get('x-businessmap-tls-verify') !== 'disabled') return;
+  try {
+    sessionStorage.setItem(TLS_VERIFY_DISABLED_STORAGE_KEY, '1');
+  } catch { /* aviso visual continua via evento */ }
+  try {
+    window.dispatchEvent(new CustomEvent(BUSINESSMAP_TLS_VERIFY_DISABLED_EVENT));
+  } catch { /* fora do navegador */ }
+}
+
 /**
  * Aceita só o subdomínio ou uma URL completa
  * (https://minha-empresa.businessmap.io/qualquer/caminho).
@@ -79,14 +102,68 @@ function basicAuthorization(clientId: string, clientSecret: string): string {
 
 type Stage = 'token' | 'dados';
 const stageLabel = (stage: Stage) => (stage === 'token' ? 'obter o token OAuth' : 'consultar os tickets');
+
+/**
+ * O fetch same-origin nem chegou ao proxy (servidor dev parado, origem sem
+ * proxy, bloqueio local). Diferente de 502, em que o proxy respondeu mas não
+ * alcançou o Businessmap.
+ */
 const networkError = (stage: Stage) => new Error(
-  `Falha de rede/proxy ao ${stageLabel(stage)} no Businessmap. Confira se a aplicação está servida com o proxy same-origin (npm run dev/preview ou homologação atualizada), o subdomínio e a rede.`,
+  `Não foi possível falar com o proxy do planner ao ${stageLabel(stage)} (LOCAL_PROXY_UNREACHABLE). `
+  + 'Confira se você está no localhost do npm run dev/preview (servidor rodando, reiniciado após git pull/npm install) '
+  + 'ou na homologação atualizada, e rode npm run diagnose:businessmap -- <subdomínio>. '
+  + 'Envie de volta só este código/status, nunca o Client Secret.',
 );
 const safeErrorCode = (code: string) => (/^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : '');
-const proxyErrorMessage = (stage: Stage, status: number, code: string): string | null => {
+const safeCauseCode = (cause: string) => (/^[A-Z0-9_]{1,64}$/.test(cause) ? cause : '');
+
+const causeGuidance = (cause: string): string => {
+  if (['ENOTFOUND', 'EAI_AGAIN'].includes(cause)) {
+    return 'Parece DNS: confira o subdomínio, VPN/DNS corporativo e se HTTPS_PROXY/NO_PROXY estão corretos no terminal do npm run dev.';
+  }
+  if ([
+    'UPSTREAM_TIMEOUT', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ERR_TLS_HANDSHAKE_TIMEOUT',
+  ].includes(cause)) {
+    return 'Parece timeout de firewall/proxy corporativo: o navegador pode usar proxy/PAC que o Node não usa sozinho. Defina HTTPS_PROXY (e NO_PROXY se preciso) no terminal, reinicie o dev e rode o diagnóstico.';
+  }
+  if ([
+    'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN',
+    'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+    'ERR_TLS_CERT_ALTNAME_INVALID', 'EPROTO',
+    'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_PACKET_LENGTH_TOO_LONG',
+  ].includes(cause)) {
+    return 'Parece certificado/CA corporativa (inspeção TLS): aponte NODE_EXTRA_CA_CERTS ou BUSINESSMAP_CA_CERT_PATH para o PEM da CA da empresa, ou rode npm run dev:system-ca se o Node suportar, e reinicie o dev. verify=false só existe como opt-in local explícito (BUSINESSMAP_TLS_VERIFY=false no dev/preview) e traz risco de interceptação do Client Secret/token; prefira a CA.';
+  }
+  if (cause === 'BUSINESSMAP_CA_CONFIG_INVALID') {
+    return 'BUSINESSMAP_CA_CERT_PATH aponta para um PEM ilegível/inválido; corrija o caminho da CA corporativa e reinicie o dev, sem desativar a verificação TLS.';
+  }
+  if (cause === 'BUSINESSMAP_PROXY_CONFIG_INVALID') {
+    return 'A variável de proxy corporativo (HTTPS_PROXY/HTTP_PROXY) está malformada ou usa esquema não suportado; corrija-a no terminal e reinicie o dev.';
+  }
+  if ([
+    'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'EPIPE', 'EHOSTUNREACH',
+    'ENETUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_DESTROYED', 'UND_ERR_CLOSED',
+  ].includes(cause)) {
+    return 'A conexão foi recusada/interrompida: confira proxy corporativo (HTTPS_PROXY/NO_PROXY), firewall e VPN, reinicie o dev e rode o diagnóstico.';
+  }
+  return 'Confira subdomínio, rede/VPN e proxy corporativo (HTTPS_PROXY/NO_PROXY), reinicie o dev e rode npm run diagnose:businessmap -- <subdomínio>.';
+};
+
+const proxyErrorMessage = (
+  stage: Stage,
+  status: number,
+  code: string,
+  cause = '',
+): string | null => {
   if (!code.startsWith('businessmap_proxy_')) return null;
+  const safeCause = safeCauseCode(cause);
   if (code === 'businessmap_proxy_upstream_unavailable') {
-    return `O proxy não conseguiu alcançar o Businessmap ao ${stageLabel(stage)} (502). Confira subdomínio e rede.`;
+    return `O proxy não conseguiu alcançar o Businessmap ao ${stageLabel(stage)} (${status}${safeCause ? `, causa ${safeCause}` : ''}). ${causeGuidance(safeCause)}`;
+  }
+  if (code === 'businessmap_proxy_upstream_redirect') {
+    return `O Businessmap/proxy corporativo redirecionou a chamada ao ${stageLabel(stage)} (${status}${safeCause ? `, causa ${safeCause}` : ''}), o que indica portal de login, inspeção ou bloqueio de rede. Confira proxy/VPN e rode o diagnóstico; envie só status/causa, nunca o secret.`;
   }
   if (code === 'businessmap_proxy_cross_site_forbidden') {
     return `O proxy recusou a chamada ao ${stageLabel(stage)} por origem cruzada (403). Abra o planner pela mesma origem do proxy.`;
@@ -94,12 +171,17 @@ const proxyErrorMessage = (stage: Stage, status: number, code: string): string |
   return `O proxy Businessmap recusou a chamada ao ${stageLabel(stage)} (${status}, ${code}). Confira subdomínio e se o ambiente está atualizado com o proxy.`;
 };
 
-async function responseErrorCode(res: Response): Promise<string> {
+async function responseErrorDetails(
+  res: Response,
+): Promise<{ code: string; cause: string }> {
   try {
     const data = await res.clone().json() as Record<string, unknown>;
-    return typeof data.error === 'string' ? data.error : '';
+    return {
+      code: typeof data.error === 'string' ? data.error : '',
+      cause: typeof data.cause === 'string' ? data.cause : '',
+    };
   } catch {
-    return '';
+    return { code: '', cause: '' };
   }
 }
 
@@ -136,10 +218,15 @@ export class BusinessmapClient {
       throw networkError('token');
     }
 
+    noteTlsVerifyHeader(res);
     if (!res.ok) {
-      const code = safeErrorCode(await responseErrorCode(res));
-      const proxyMessage = proxyErrorMessage('token', res.status, code);
+      const details = await responseErrorDetails(res);
+      const code = safeErrorCode(details.code);
+      const proxyMessage = proxyErrorMessage('token', res.status, code, details.cause);
       if (proxyMessage) throw new Error(proxyMessage);
+      if ((res.status === 404 || res.status === 405) && !code) {
+        throw new Error(`Proxy Businessmap indisponível neste ambiente ao obter o token OAuth (${res.status}). Rode npm run dev/preview atualizado ou use a homologação com o worker; reinicie o servidor após git pull/npm install.`);
+      }
       if (res.status === 400 || res.status === 401 || code === 'invalid_client' || code === 'invalid_grant') {
         throw new Error(`Businessmap recusou as credenciais OAuth ao obter o token (${res.status}${code ? `, ${code}` : ''}). Confira Client ID e Client Secret.`);
       }
@@ -188,13 +275,15 @@ export class BusinessmapClient {
       } catch {
         throw networkError('dados');
       }
+      noteTlsVerifyHeader(res);
       if (res.status === 401 && attempt === 0) {
         if (this.cachedToken?.accessToken === accessToken) this.cachedToken = null;
         continue;
       }
       if (!res.ok) {
-        const code = safeErrorCode(await responseErrorCode(res));
-        const proxyMessage = proxyErrorMessage('dados', res.status, code);
+        const details = await responseErrorDetails(res);
+        const code = safeErrorCode(details.code);
+        const proxyMessage = proxyErrorMessage('dados', res.status, code, details.cause);
         if (proxyMessage) throw new Error(proxyMessage);
         if ((res.status === 404 || res.status === 405) && !code) {
           throw new Error(`Proxy Businessmap indisponível neste ambiente ao consultar os tickets (${res.status}). Atualize a homologação/dev para a versão com proxy same-origin.`);

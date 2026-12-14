@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CORPORATE_PROXY_HEADER,
   handleBusinessmapProxy,
   normalizeBusinessmapSubdomainInput,
   resolveBusinessmapProxyTarget,
@@ -170,5 +172,56 @@ describe('encaminhamento do proxy Businessmap', () => {
   it('normaliza URL completa do diagnóstico', () => {
     expect(normalizeBusinessmapSubdomainInput('https://minha-empresa.businessmap.io/board'))
       .toBe('minha-empresa');
+  });
+});
+
+
+describe('configuração de proxy da UI: worker rejeita, local aceita', () => {
+  const requestWithProxyConfig = () => new Request(
+    `${origin}/api/businessmap/minha-empresa/oauth/token`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic abc',
+        Origin: origin,
+        [CORPORATE_PROXY_HEADER]: 'config-codificada',
+      },
+      body: 'grant_type=client_credentials',
+    },
+  );
+
+  it('sem allowBrowserProxyConfig (worker/homologação) rejeita sem chamar upstream', async () => {
+    const fetchFn = vi.fn(async () => new Response('{}'));
+    const response = await handleBusinessmapProxy(requestWithProxyConfig(), fetchFn as typeof fetch);
+    expect(response?.status).toBe(400);
+    await expect(response?.json()).resolves.toMatchObject({
+      error: 'businessmap_proxy_config_not_allowed',
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('com allowBrowserProxyConfig (middleware Vite) encaminha sem repassar o header ao upstream', async () => {
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(
+      JSON.stringify({ error: 'invalid_client' }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const response = await handleBusinessmapProxy(
+      requestWithProxyConfig(),
+      fetchFn as typeof fetch,
+      { allowBrowserProxyConfig: true },
+    );
+    expect(response?.status).toBe(401);
+    const headers = fetchFn.mock.calls[0]![1]?.headers as Headers;
+    expect(headers.get(CORPORATE_PROXY_HEADER)).toBeNull();
+  });
+
+  it('fonte do worker não honra configuração de proxy do navegador', () => {
+    const workerSource = readFileSync(
+      new URL('../../proxy/businessmap-proxy.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(workerSource).toContain('businessmap_proxy_config_not_allowed');
+    expect(workerSource).not.toContain('ProxyAgent');
+    expect(workerSource).not.toContain('decodeCorporateProxyHeader');
   });
 });

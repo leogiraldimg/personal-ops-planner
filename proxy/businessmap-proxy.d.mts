@@ -11,10 +11,12 @@ export declare function resolveBusinessmapProxyTarget(
   pathname: string,
 ): BusinessmapProxyTarget;
 
+export declare const CORPORATE_PROXY_HEADER: string;
+
 export declare function handleBusinessmapProxy(
   request: Request,
   fetchFn?: typeof fetch,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; allowBrowserProxyConfig?: boolean },
 ): Promise<Response | null>;
 
 export declare function normalizeBusinessmapSubdomainInput(input: string): string;

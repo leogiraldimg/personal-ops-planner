@@ -157,10 +157,23 @@ planner: confirme que está no `localhost` do `npm run dev`/`npm run preview`
 respondeu mas não alcançou o Businessmap; a mensagem orienta por causa
 (DNS, timeout/firewall, certificado/CA, proxy malformado, redirect).
 
-No terminal que roda o dev/preview, o proxy upstream respeita
-`HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy` e `NO_PROXY`/`no_proxy`
-(ex.: PowerShell: `$env:HTTPS_PROXY = "http://proxy.empresa:8080"` antes de
-`npm run dev`; o valor nunca é registrado). Para inspeção TLS corporativa,
+Na aba **Dados e configurações → Proxy corporativo (Businessmap)** é
+possível informar `HTTP_PROXY`, `HTTPS_PROXY` e `NO_PROXY`, salvar, remover e
+**Testar conexão** com credenciais falsas (`401 invalid_client` é o sucesso
+esperado). A configuração salva fica somente no IndexedDB local, em registro
+separado (fora do SQLite, do backup JSON e de logs), com a senha de proxy
+mascarada ao reexibir, e prevalece sobre as variáveis de ambiente; limpar
+volta ao ambiente. Ela só é honrada pelo middleware local do Vite
+dev/preview: na homologação pública os campos ficam desabilitados e o worker
+rejeita a configuração, para nunca virar open proxy nem receber senha de
+proxy. Somente proxies `http`/`https` são suportados; arquivo PAC e
+autenticação integrada NTLM/Kerberos não são interpretados automaticamente.
+
+Alternativamente, no terminal que roda o dev/preview, o proxy upstream
+respeita `HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy` e
+`NO_PROXY`/`no_proxy` (ex.: PowerShell:
+`$env:HTTPS_PROXY = "http://proxy.empresa:8080"` antes de `npm run dev`; o
+valor nunca é registrado). Para inspeção TLS corporativa,
 mantenha a verificação ligada e forneça a CA da empresa por
 `NODE_EXTRA_CA_CERTS` (PEM, lido na partida do Node),
 `BUSINESSMAP_CA_CERT_PATH` (PEM lido pelo proxy local) ou, nas versões do

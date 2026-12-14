@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BusinessmapClient, businessmapProxyBase, normalizeBusinessmapSubdomain } from './businessmap';
+import { BusinessmapClient, businessmapProxyBase, normalizeBusinessmapSubdomain, testBusinessmapConnection } from './businessmap';
+import { CORPORATE_PROXY_HEADER, encodeCorporateProxyHeader } from './proxySettings';
 
 const cfg = {
   subdomain: 'minha-empresa',
@@ -215,5 +216,89 @@ describe('proxy same-origin e normalização', () => {
       )) as typeof fetch,
     });
     await expect(client.getJson('/cards')).rejects.toThrow(/Proxy Businessmap indisponível/);
+  });
+});
+
+
+describe('proxy corporativo da UI no cliente', () => {
+  const proxySettings = {
+    httpProxy: '',
+    httpsProxy: 'http://proxy.empresa:8080',
+    noProxy: 'localhost',
+  };
+
+  it('envia a configuração salva ao proxy same-origin em token e dados', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => (
+      String(input).endsWith('/oauth/token')
+        ? jsonResponse({ access_token: 'token-1', expires_in: 3600 })
+        : jsonResponse({ data: [] })
+    ));
+    const client = new BusinessmapClient(cfg, {
+      fetchFn: fetchFn as typeof fetch,
+      corporateProxy: proxySettings,
+    });
+    await client.getJson('/cards');
+    const expected = encodeCorporateProxyHeader(proxySettings);
+    for (const call of fetchFn.mock.calls) {
+      const headers = call[1]?.headers as Record<string, string>;
+      expect(headers[CORPORATE_PROXY_HEADER]).toBe(expected);
+    }
+  });
+
+  it('sem configuração salva não envia header (volta ao env local)', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => (
+      String(input).endsWith('/oauth/token')
+        ? jsonResponse({ access_token: 'token-1', expires_in: 3600 })
+        : jsonResponse({ data: [] })
+    ));
+    const client = new BusinessmapClient(cfg, {
+      fetchFn: fetchFn as typeof fetch,
+      corporateProxy: null,
+    });
+    await client.getJson('/cards');
+    for (const call of fetchFn.mock.calls) {
+      const headers = call[1]?.headers as Record<string, string>;
+      expect(headers[CORPORATE_PROXY_HEADER]).toBeUndefined();
+    }
+  });
+
+  it('teste de conexão usa credenciais falsas e trata 401 invalid_client como sucesso', async () => {
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => new Response(
+      JSON.stringify({ error: 'invalid_client' }),
+      {
+        status: 401,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-businessmap-proxy-source': 'ui',
+        },
+      },
+    ));
+    const result = await testBusinessmapConnection('minha-empresa', {
+      fetchFn: fetchFn as typeof fetch,
+      corporateProxy: proxySettings,
+    });
+    expect(result).toMatchObject({ ok: true, status: 401, code: 'invalid_client', proxySource: 'ui' });
+    const headers = fetchFn.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(headers[CORPORATE_PROXY_HEADER]).toBe(encodeCorporateProxyHeader(proxySettings));
+    const basic = headers.Authorization!.replace('Basic ', '');
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(basic), (char) => char.charCodeAt(0)),
+    );
+    expect(decoded).not.toContain(cfg.clientSecret);
+    expect(decoded).toContain('fake-secret');
+  });
+
+  it('teste de conexão mostra causa do proxy sem secret real', async () => {
+    const result = await testBusinessmapConnection('minha-empresa', {
+      fetchFn: vi.fn(async () => jsonResponse({
+        error: 'businessmap_proxy_upstream_unavailable',
+        cause: 'ETIMEDOUT',
+      }, 502)) as typeof fetch,
+      corporateProxy: proxySettings,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.cause).toBe('ETIMEDOUT');
+    expect(result.message).toMatch(/proxy corporativo/);
+    expect(result.message).not.toContain(cfg.clientSecret);
   });
 });

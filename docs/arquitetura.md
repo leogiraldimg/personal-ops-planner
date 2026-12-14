@@ -166,3 +166,34 @@ com `Cache-Control: no-store`; não armazena nem registra credenciais/token.
   limitação de CORS e o vínculo manual permanece disponível.
 - Erros distinguem a etapa (obter token × consultar tickets) e incluem
   status/código seguro quando houver, sem vazar segredo.
+
+
+## ADR-0006 — Comentários e anexos locais por ticket no SQLite
+
+### Decisão
+
+O detalhe do ticket tem abas Resumo, Comentários e Anexos do ticket.
+Comentários e anexos são registros **locais do planner** e nunca são enviados
+ao Businessmap, cuja integração permanece somente leitura. O schema SQLite
+sobe para v2 com `ticket_comments` e `ticket_attachments`
+(`comment_id` anulável para anexo direto), FKs e índices. Arquivos v1 são
+migrados de forma idempotente (`CREATE TABLE/INDEX IF NOT EXISTS`) sem perda;
+backup JSON antigo importa com listas vazias e o novo inclui comentários e
+anexos em base64.
+
+No estado em memória/JSON o conteúdo fica em base64; no SQLite é gravado como
+`BLOB`. Prévia/download decodificam sob demanda e revogam o object URL. O
+limite é 10 MB por arquivo, validado antes da leitura do conteúdo.
+
+### Consequências
+
+- Sincronizar/atualizar o retrato oficial e desvincular o ticket de tarefas
+  não apaga comentários/anexos.
+- Excluir um comentário apaga seus anexos (domínio e cascata FK); anexos
+  diretos permanecem. Excluir o retrato do ticket apaga em cascata todo o
+  registro local dele.
+- Como a arquitetura atual mantém o estado em memória e regrava o SQLite,
+  muitos anexos aumentam memória (base64 ≈ +33%), tempo de salvamento e o
+  tamanho do backup JSON. O .sqlite é a forma eficiente de backup completo.
+- A busca de tarefas também considera texto de comentários locais e nomes de
+  anexos dos tickets vinculados.
